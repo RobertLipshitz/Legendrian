@@ -456,6 +456,33 @@ class TestCupProduct:
         assert len(table) == n
         assert all(len(row) == n for row in table)
 
+    def test_double_products_entries_are_cohom_coords(self):
+        """Every non-'.' entry is a list of valid 0-indexed positions into co_basis."""
+        augm = Leg(FIG_EIGHT).augmentations()[0]
+        table, basis = augm.double_products
+        n = len(basis)
+        for row in table:
+            for entry in row:
+                assert entry == '.' or (
+                    isinstance(entry, list) and
+                    all(isinstance(i, int) and 0 <= i < n for i in entry)
+                )
+
+    def test_double_products_nonzero_values(self):
+        """mK5_1 has an augmentation where co_basis[2]*co_basis[4] = co_basis[0]."""
+        for b in ATLAS['mK5_1']:
+            leg = Leg(b)
+            if leg.rot != 0:
+                continue
+            dga = leg.dga()
+            for augm in dga.augmentations():
+                table, basis = augm.double_products
+                if table[2][4] != '.':
+                    assert table[2][4] == [0]
+                    assert table[4][2] == [0]
+                    return
+        assert False, "expected a non-zero cup product for mK5_1"
+
 
 # ---------------------------------------------------------------------------
 # Section 7: Ruling invariant

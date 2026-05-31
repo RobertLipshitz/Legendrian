@@ -112,7 +112,7 @@ import re
 from collections import Counter
 from functools import cached_property
 from itertools import combinations, product
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union, cast
 
 
 # ============================================================
@@ -158,9 +158,15 @@ class GroundRing:
         return isinstance(other, GroundRing) and self.modulus == other.modulus
 
     @classmethod
-    def Zn(cls, p: int) -> 'GroundRing':
-        """Return the prime field Z/p."""
-        return cls(p)
+    def Zn(cls, n: int) -> 'GroundRing':
+        """Return the ring Z/nZ.
+
+        Augmentation enumeration works for any n ≥ 2.  Row reduction and
+        linearized-homology computations additionally require n to be prime
+        (so that Z/nZ is a field); those methods raise NotImplementedError
+        for composite n.
+        """
+        return cls(n)
 
     @classmethod
     def from_str(cls, s: str) -> 'GroundRing':
@@ -220,8 +226,17 @@ def _rank_f2(mat) -> int:
     return len(pivots)
 
 
+def _is_prime(n: int) -> bool:
+    """Return True iff n is a prime integer."""
+    return n >= 2 and not any(n % k == 0 for k in range(2, int(n**0.5) + 1))
+
+
 def _rref_zn(mat, n):
-    """Row-reduce mat over Z/n (n prime). Returns (rref_matrix, pivot_column_indices)."""
+    """Row-reduce mat over Z/nZ. Raises NotImplementedError if n is not prime."""
+    if not _is_prime(n):
+        raise NotImplementedError(
+            f'Row reduction requires a field; Z/{n} is not a field (n must be prime).'
+        )
     m = [[x % n for x in row] for row in mat]
     rows = len(m)
     if not rows or not m[0]:
@@ -296,12 +311,12 @@ class Leg:
     dga(ring)           DGA over ring (default: DEFAULT_GROUND_RING = Z/2);
                         cached per ring
     augmentations(...)  shorthand for self.dga(Z/modulus).augmentations(...)
-    lin_hom(...)        shorthand for self.dga(Z/modulus).lin_hom(...)
+    all_lin_hom(...)    shorthand for self.dga(Z/modulus).all_lin_hom(...)
     rulings(grading_mod) cached per grading_mod
 
     Link support: differential works for links over Z/2 and Z[λ₁,…,λₗ] (one
     variable per component, basepoint at the last right cusp of each component).
-    Augmentations and lin_hom work for links over Z/2 when maslov is set and
+    Augmentations and all_lin_hom work for links over Z/2 when maslov is set and
     grading_mod | 2*rot_c for every component. Z/n links are deferred.
 
     Visualization
@@ -2007,7 +2022,7 @@ class DGA:
         zn_d = self.differential
         augm_dict = augmentation.data
         n = self.ring.modulus
-        if n < 2 or any(n % k == 0 for k in range(2, int(n**0.5) + 1)):
+        if not _is_prime(n):
             raise NotImplementedError(
                 f'Linearized homology dimensions require a field coefficient ring; '
                 f'Z/{n} is not a field (n must be prime). '
@@ -2422,13 +2437,91 @@ class Augmentation:
 
     @cached_property
     def double_products(self):
-        """Cup-product multiplication table on linearized cohomology (Z/2 only). See [CEKSW11]."""
+        """Cup-product multiplication table on linearized cohomology (Z/2 only). See [CEKSW11].
+
+        Returns ``(table, co_basis)`` where:
+          - ``co_basis`` is a flat list of cohomology basis vectors (generator index lists),
+            ordered highest grade first, matching ``cohomology_basis``.
+          - ``table[j][k]`` is the product of ``co_basis[j]`` and ``co_basis[k]`` expressed
+            as a cohomology class: either ``'.'`` (zero) or a list of 0-indexed positions
+            into ``co_basis`` whose sum (over F_2) equals the product class.
+        """
         if self.dga.ring != GroundRing.Z2:
             raise NotImplementedError(
                 'double_products is only implemented over Z/2'
             )
         double_diff = self.dga.lin_diff(self, 2)
+        ld = self.dga.lin_diff(self)
+        gs = self.dga._gens_spaces
         co_basis = [gen for space in self.cohomology_basis for gen in space]
+
+        # Map each 1-indexed generator to its 0-indexed grading-space position.
+        gen_to_k = {g: k for k, space in enumerate(gs) for g in space}
+
+        # Build a decoder for each grading space k:
+        #   im_pivots:    {pivot_col: reduced_row}  (image of incoming diff)
+        #   cohom_pivots: [(pivot_col, reduced_row, flat_co_basis_idx)]
+        decoders: Dict[int, tuple] = {}
+        co_offset = 0
+        for k, space_basis in enumerate(self.cohomology_basis):
+            space = gs[k]
+            sz = len(space)
+            # Incoming differential columns = image vectors in this space.
+            if k == 0 or not gs[k - 1]:
+                im_vecs = []
+            else:
+                mat_in = self.dga._diff_matrix_f2(k, ld)
+                if mat_in and mat_in[0]:
+                    im_vecs = [[mat_in[r][c] for r in range(len(mat_in))]
+                               for c in range(len(mat_in[0]))]
+                else:
+                    im_vecs = []
+            # Build im pivot rows.
+            im_pivots: Dict[int, List[int]] = {}
+            for v in im_vecs:
+                r = list(v)
+                for pc in sorted(im_pivots):
+                    if r[pc]:
+                        r = [r[j] ^ im_pivots[pc][j] for j in range(sz)]
+                pc = next((j for j, x in enumerate(r) if x), None)
+                if pc is not None:
+                    im_pivots[pc] = r
+            # Build cohomology basis pivot rows, recording their flat index.
+            cohom_pivots: List[tuple] = []
+            cohom_pivot_dict: Dict[int, List[int]] = {}
+            for i, vec_gens in enumerate(space_basis):
+                r = [1 if g in vec_gens else 0 for g in space]
+                for pc in sorted(im_pivots):
+                    if r[pc]:
+                        r = [r[j] ^ im_pivots[pc][j] for j in range(sz)]
+                for pc, pr, _ in cohom_pivots:
+                    if r[pc]:
+                        r = [r[j] ^ pr[j] for j in range(sz)]
+                pc = next((j for j, x in enumerate(r) if x), None)
+                if pc is not None:
+                    cohom_pivots.append((pc, r, co_offset + i))
+                    cohom_pivot_dict[pc] = r
+            decoders[k] = (space, sz, im_pivots, cohom_pivots)
+            co_offset += len(space_basis)
+
+        def decode_cycle(result_gens):
+            """Express a product cycle as 0-indexed co_basis positions, or '.' if zero."""
+            if not result_gens:
+                return '.'
+            k = gen_to_k.get(result_gens[0])
+            if k is None:
+                return '.'
+            space, sz, im_pivots, cohom_pivots = decoders[k]
+            v = [1 if g in result_gens else 0 for g in space]
+            for pc in sorted(im_pivots):
+                if v[pc]:
+                    v = [v[j] ^ im_pivots[pc][j] for j in range(sz)]
+            coords = []
+            for pc, pr, flat_idx in sorted(cohom_pivots, key=lambda t: t[0]):
+                if v[pc]:
+                    v = [v[j] ^ pr[j] for j in range(sz)]
+                    coords.append(flat_idx)
+            return coords if coords else '.'
 
         def multiply_once(first, second):
             count = Counter()
@@ -2439,7 +2532,7 @@ class Augmentation:
                         if pair in [tuple(sorted(m)) for m in poly if len(m) == 2]:
                             count[i + 1] += 1
             result_gens = [g for g, c in count.items() if c % 2 == 1]
-            return result_gens if result_gens else '.'
+            return decode_cycle(result_gens)
 
         table = [[multiply_once(co_basis[j], co_basis[k])
                   for k in range(len(co_basis))]
