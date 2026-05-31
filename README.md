@@ -10,7 +10,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 |------|-------------|
 | `legendrian.py` | Primary API |
 | `test_legendrian.py` | Test suite (654 tests) |
-| `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/) |
+| `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
 | `auxiliary_data/layer{1,2,3}.csv` | Downloaded CSV files from the Petkova atlas |
@@ -114,25 +114,25 @@ Leg([1, 3], maslov=[0, 0])            # 2-component link with explicit Maslov po
 
 The optional `maslov` parameter is a list of integers, one per link component (ordered by first appearance from the top of the front diagram). Each value sets the Maslov potential of the lower strand of the topmost left cusp on that component. For knots the default is `[0]`; for links it is `[0, 0, …]`. Grading, tb, and ruling invariants for links require a Maslov potential.
 
-**Classical invariants** (computed once, cached):
+**Classical invariants:**
 
 | Property | Type | Description |
 |----------|------|-------------|
 | `num_components` | `int` | Number of link components |
-| `strand_potentials` | `List[int]` | Maslov potential on braid strands (length `2 * num_cusps`) |
-| `grading` | `List[int]` | Maslov grading of generators |
 | `tb` | `int` | Thurston-Bennequin number |
 | `rot` | `int` (knots) / `Tuple[int,...]` (links) | Rotation number; returns `int` for knots, a per-component tuple for links |
-| `ruling_invariant(grading_mod=0)` | `Dict[int, int]` | Ruling polynomial; requires `grading_mod \| 2·rot_c` for each component (`grading_mod=0` needs `rot_c=0`; `grading_mod=1,2` always valid) |
 
-**DGA and augmentations:**
+**DGA, augmentations, and rulings:**
 
 | Method | Returns | Description |
 |--------|---------|-------------|
+| `strand_potentials` | `List[int]` | Maslov potential on braid strands (length `2 * num_cusps`) |
+| `grading` | `List[int]` | Maslov grading of generators |
 | `dga(ring=None)` | `DGA` | DGA over `ring`; defaults to `DEFAULT_GROUND_RING` (Z/2). Cached per ring. Links supported over Z/2 only. |
 | `augmentations(grading_mod, modulus)` | `List[Augmentation]` | Shorthand for `dga(Z/modulus).augmentations(grading_mod)`. All rings supported for links; Z/2 and Z/n require `grading_mod \| 2·rot_c`. |
 | `all_lin_hom(grading_mod, modulus, format)` | `List[Dict[int,int]]` or `List[str]` | Distinct Poincaré-Chekanov polynomials; `format=True` returns strings. Links over Z/2 require same grading condition. |
 | `rulings(grading_mod)` | `List[List[int]]` | All graded rulings; cached per `grading_mod` |
+| `ruling_invariant(grading_mod=0)` | `Dict[int, int]` | Ruling polynomial; requires `grading_mod \| 2·rot_c` for each component (`grading_mod=0` needs `rot_c=0`; `grading_mod=1,2` always valid) |
 | `format_ruling_invariant(grading_mod=0)` | `str` | `ruling_invariant` as a polynomial string in z |
 
 **Visualization:**
@@ -226,6 +226,33 @@ ATLAS['mK5_2']       # list of two braid words
 Prefix `m` = mirror, `K` = knot, `L` = link. Legendrian index is 0-based; omit when there is only one representative.
 
 Data sourced from the [Legendrian knot atlas](https://sites.math.duke.edu/~ng/atlas/).
+
+### Knot Grid Atlas
+
+`auxiliary_data/grid_atlas.py` provides XO grid-diagram representatives for Legendrian knots (the same data underlying `ATLAS`, but stored as raw grids rather than pre-computed braid words).
+
+```python
+from auxiliary_data.grid_atlas import GRID_ATLAS, minimize_generators
+from legendrian import Leg
+
+list(GRID_ATLAS)                   # all available names
+GRID_ATLAS['mK5_2']                # list of (X_perm, O_perm) pairs
+
+# Construct a Legendrian representative from a grid
+xp, op = GRID_ATLAS['mK5_2'][0]
+leg = Leg((xp, op))
+```
+
+`minimize_generators(xp, op)` searches all n² cyclic permutations of a grid (horizontal column-rotations × vertical row-shifts) and returns the one that produces the fewest DGA generators (`len(braid) + num_cusps`) from the tangle-to-plat algorithm. The generator count depends on the grid orientation, and the minimizing permutation can reduce it dramatically.
+
+```python
+xp, op = GRID_ATLAS['K7_1'][2]     # a grid with 98 generators as stored
+xp2, op2, ng = minimize_generators(xp, op)
+print(ng)                          # 26 — much smaller
+leg = Leg((xp2, op2))
+```
+
+Returns `(best_xp, best_op, num_generators)`.
 
 ### Link Grid Atlas
 

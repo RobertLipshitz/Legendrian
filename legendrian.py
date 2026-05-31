@@ -385,7 +385,15 @@ class Leg:
         self._maslov_seeds: Optional[List[int]] = maslov
 
     def __repr__(self) -> str:
-        return f'Leg({self.name!r})'
+        if hasattr(self, 'grid'):
+            return f'Leg({self.grid!r})'
+        if hasattr(self, 'tangle'):
+            return f'Leg({self.tangle!r})'
+        m = re.match(r'^(.+)\.\d+$', self.name)
+        canon = m.group(1) if m else self.name
+        if canon in ATLAS:
+            return f'Leg({self.name!r})'
+        return f'Leg({self.braid!r})'
 
     @staticmethod
     def _validate_grid(X_perm, O_perm) -> None:
@@ -2332,6 +2340,7 @@ class Augmentation:
             raise NotImplementedError(
                 'cohomology_basis is only implemented over Z/2'
             )
+
         def null_space_f2(m):
             if not m or not m[0]:
                 return []
@@ -2349,6 +2358,31 @@ class Augmentation:
                 basis.append(vec)
             return basis
 
+        def quotient_basis_f2(ker_vecs, im_vecs, sz):
+            """Return basis for ker/im (both subspaces of F_2^sz, im ⊆ ker)."""
+            if not ker_vecs:
+                return []
+            pivots: dict = {}
+            for v in im_vecs:
+                reduced = list(v)
+                for pc in sorted(pivots):
+                    if reduced[pc]:
+                        reduced = [reduced[j] ^ pivots[pc][j] for j in range(sz)]
+                pc = next((j for j, x in enumerate(reduced) if x), None)
+                if pc is not None:
+                    pivots[pc] = reduced
+            result_vecs = []
+            for v in ker_vecs:
+                reduced = list(v)
+                for pc in sorted(pivots):
+                    if reduced[pc]:
+                        reduced = [reduced[j] ^ pivots[pc][j] for j in range(sz)]
+                pc = next((j for j, x in enumerate(reduced) if x), None)
+                if pc is not None:
+                    result_vecs.append(v)
+                    pivots[pc] = reduced
+            return result_vecs
+
         ld = self.dga.lin_diff(self)
         gs = self.dga._gens_spaces
         n_spaces = len(gs)
@@ -2358,17 +2392,31 @@ class Augmentation:
             if not space:
                 result.append([])
                 continue
+            # Kernel of outgoing differential
             if k == n_spaces or not gs[k]:
                 ker_basis = [[1 if i == j else 0 for j in range(len(space))]
                              for i in range(len(space))]
             else:
                 mat_k = self.dga._diff_matrix_f2(k, ld)
                 if mat_k and mat_k[0]:
-                    ker_basis = null_space_f2(mat_k)  # may legitimately be []
+                    ker_basis = null_space_f2(mat_k)
                 else:
                     ker_basis = [[1 if i == j else 0 for j in range(len(space))]
                                  for i in range(len(space))]
-            cohom = [[space[i] for i, v in enumerate(vec) if v] for vec in ker_basis]
+            # Image of incoming differential (columns of mat_{k-1})
+            if k == 1 or not gs[k - 2]:
+                im_vecs = []
+            else:
+                mat_in = self.dga._diff_matrix_f2(k - 1, ld)
+                if mat_in and mat_in[0]:
+                    n_cols = len(mat_in[0])
+                    im_vecs = [[mat_in[r][c] for r in range(len(mat_in))]
+                               for c in range(n_cols)]
+                else:
+                    im_vecs = []
+            # Homology = ker / im
+            hom_vecs = quotient_basis_f2(ker_basis, im_vecs, len(space))
+            cohom = [[space[i] for i, v in enumerate(vec) if v] for vec in hom_vecs]
             result.append([c for c in cohom if c])
         return result
 

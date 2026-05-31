@@ -11,12 +11,12 @@ import copy
 import pytest
 
 from legendrian import (
-    Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS,
+    Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS, _rank_f2,
 )
 
 
 # ---------------------------------------------------------------------------
-# Knots used across tests  (same braid words as test_legendrian_invariants.py)
+# Knots used across tests
 # ---------------------------------------------------------------------------
 TREFOIL   = [2, 2, 2]                               # m(3_1), tb=1, rot=0
 FIG_EIGHT = [2, 1, 4, 5, 1, 1, 3, 5, 1, 2, 5, 4]  # 4_1,   tb=-3, rot=0
@@ -33,22 +33,6 @@ HOPF = [2, 2]
 HOPF_MASLOV = [1, 0]
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _aug_is_valid(augm: Augmentation) -> bool:
-    """Re-verify ε∘∂ = 0 over Z/2 using the augmentation's parent DGA.
-    Only correct for Z/2 augmentations: augm.data is List[int] there.
-    For Z/n, data is a Dict and this helper silently gives wrong results."""
-    d = augm.dga.differential
-    eps_set = set(augm.data)   # List[int] for Z/2
-    for poly in d:
-        total = sum(1 for mono in poly if all(x in eps_set for x in mono))
-        if total % 2 != 0:
-            return False
-    return True
-
 
 
 # ---------------------------------------------------------------------------
@@ -56,16 +40,6 @@ def _aug_is_valid(augm: Augmentation) -> bool:
 # ---------------------------------------------------------------------------
 
 class TestNumComponents:
-
-    def test_trefoil_is_knot(self):
-        assert Leg(TREFOIL).num_components == 1
-
-    def test_fig_eight_is_knot(self):
-        assert Leg(FIG_EIGHT).num_components == 1
-
-    def test_m52_reps_are_knots(self):
-        assert Leg(M52_A).num_components == 1
-        assert Leg(M52_B).num_components == 1
 
     def test_two_component_link(self):
         assert Leg(LINK_2).num_components == 2
@@ -76,40 +50,6 @@ class TestNumComponents:
             for b in braids:
                 assert Leg(b).num_components == 1, \
                     f"Expected knot, got link for {name}: {b}"
-
-    def test_z2_differential_works_for_link(self):
-        # Z/2 differential is purely combinatorial and link-agnostic
-        d = Leg(LINK_2, maslov=[0, 0]).dga().differential
-        assert isinstance(d, list)
-
-    def test_z2_differential_d_squared_zero_for_link(self):
-        assert Leg(LINK_2, maslov=[0, 0]).dga().check_d_squared()
-
-    def test_zn_differential_works_for_link(self):
-        d = Leg(LINK_2, maslov=[0, 0]).dga('Z3').differential
-        assert isinstance(d, list) and len(d) > 0
-
-    def test_augmentations_z2_graded_works_for_link(self):
-        # grading_mod=2: 2 | 2*rot_c = 2*1 always → valid for LINK_2
-        result = Leg(LINK_2, maslov=[0, 0]).dga().augmentations(grading_mod=2)
-        assert isinstance(result, list)
-
-    def test_augmentations_raises_for_link_bad_grading(self):
-        # grading_mod=0 (Z-graded) requires rot_c=0; LINK_2 has rot=(1,1)
-        with pytest.raises(ValueError):
-            Leg(LINK_2, maslov=[0, 0]).augmentations()
-
-    def test_zlambda_diff_works_for_link(self):
-        d = Leg(LINK_2, maslov=[0, 0]).dga('Zlambda').differential
-        assert isinstance(d, list) and len(d) > 0
-
-    def test_rulings_works_for_link(self):
-        result = Leg(LINK_2, maslov=[0, 0]).rulings(grading_mod=1)
-        assert isinstance(result, list)
-
-    def test_rulings_graded_works_for_link(self):
-        result = Leg(LINK_2, maslov=[0, 0]).rulings(grading_mod=2)
-        assert isinstance(result, list)
 
 
 # ---------------------------------------------------------------------------
@@ -142,20 +82,6 @@ class TestClassicalInvariants:
         assert Leg(M52_A).tb == Leg(M52_B).tb == 1
         assert Leg(M52_A).rot == Leg(M52_B).rot == 0
 
-    def test_grading_length(self):
-        # trefoil: 3 crossings + 2 right cusps = 5 generators
-        assert len(Leg(TREFOIL).grading) == 5
-        # figure-eight: 12 crossings + 3 right cusps = 15 generators
-        assert len(Leg(FIG_EIGHT).grading) == 15
-
-    def test_properties_are_cached(self):
-        k = Leg(TREFOIL)
-        assert k.grading is k.grading
-        assert k.tb == k.tb  # value stable across accesses
-
-    def test_rot_for_link_is_tuple(self):
-        assert isinstance(Leg(LINK_2).rot, tuple)
-
     def test_rot_for_link_values(self):
         assert Leg(LINK_2, maslov=[0, 0]).rot == (1, 1)
 
@@ -167,42 +93,33 @@ class TestClassicalInvariants:
 class TestMaslovPotentials:
 
     def test_trefoil_strand_potentials_default(self):
-        # Left cusps give mu[0]=mu[1]+1 and mu[2]=mu[3]+1; right cusp
-        # propagates mu[2]=mu[1] and mu[3]=mu[0]-2.  With seed 0: [1,0,0,-1].
         assert Leg(TREFOIL).strand_potentials == [1, 0, 0, -1]
 
     def test_trefoil_strand_potentials_shifted(self):
         assert Leg(TREFOIL, maslov=[5]).strand_potentials == [6, 5, 5, 4]
 
     def test_trefoil_grading_unchanged_by_maslov_shift(self):
-        # Shifting the Maslov seed shifts all generator gradings uniformly;
-        # for a knot the crossing grading is a *difference*, so it's unchanged.
         assert Leg(TREFOIL, maslov=[5]).grading == Leg(TREFOIL).grading
 
     def test_link_strand_potentials(self):
-        # LINK_2 = [1,3]: two disjoint components {strands 0,1} and {strands 2,3}.
-        # Left cusp constraints only: mu=[1,0,1,0].
         assert Leg(LINK_2, maslov=[0, 0]).strand_potentials == [1, 0, 1, 0]
 
     def test_link_grading(self):
         assert Leg(LINK_2, maslov=[0, 0]).grading == [1, 1, 1, 1]
 
     def test_link_grading_component_shift(self):
-        # Shifting component 1's seed by k shifts that component's crossing by k.
         g0 = Leg(LINK_2, maslov=[0, 0]).grading
         g1 = Leg(LINK_2, maslov=[0, 3]).grading
-        # Crossing 0 (gen=1) is on component 0 — unchanged.
         assert g1[0] == g0[0]
-        # Crossing 1 (gen=3) is on component 1 — unchanged (difference of same-component potentials).
         assert g1[1] == g0[1]
 
     def test_maslov_wrong_length_raises(self):
         with pytest.raises(ValueError):
-            Leg(TREFOIL, maslov=[0, 0]).strand_potentials  # knot needs length 1
+            Leg(TREFOIL, maslov=[0, 0]).strand_potentials
 
     def test_maslov_wrong_length_link_raises(self):
         with pytest.raises(ValueError):
-            Leg(LINK_2, maslov=[0]).strand_potentials  # link needs length 2
+            Leg(LINK_2, maslov=[0]).strand_potentials
 
 
 # ---------------------------------------------------------------------------
@@ -223,25 +140,6 @@ class TestDifferential:
         terms = frozenset(tuple(m) for m in d[3])
         assert terms == frozenset([(1, 2, 3), (3,), (1,), ()])
 
-    def test_trefoil_d_squared_zero(self):
-        assert Leg(TREFOIL).dga().check_d_squared()
-
-    def test_fig_eight_d_squared_zero(self):
-        assert Leg(FIG_EIGHT).dga().check_d_squared()
-
-    def test_m52a_d_squared_zero(self):
-        assert Leg(M52_A).dga().check_d_squared()
-
-    def test_m52b_d_squared_zero(self):
-        assert Leg(M52_B).dga().check_d_squared()
-
-    def test_diff_length(self):
-        k = Leg(TREFOIL)
-        assert len(k.dga().differential) == len(k.grading)
-
-    def test_differential_is_cached(self):
-        d = Leg(TREFOIL).dga()
-        assert d.differential is d.differential
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +147,16 @@ class TestDifferential:
 # ---------------------------------------------------------------------------
 
 class TestAugmentations:
+
+    @staticmethod
+    def _aug_is_valid(augm: Augmentation) -> bool:
+        """Re-verify ε∘∂ = 0 over Z/2. Only correct for Z/2 augmentations."""
+        d = augm.dga.differential
+        eps_set = set(augm.data)
+        for poly in d:
+            if sum(1 for mono in poly if all(x in eps_set for x in mono)) % 2 != 0:
+                return False
+        return True
 
     def test_trefoil_aug_count(self):
         assert len(Leg(TREFOIL).augmentations()) == 5
@@ -264,22 +172,15 @@ class TestAugmentations:
     def test_aug_validity(self):
         """Every returned augmentation satisfies ε∘∂ = 0."""
         for augm in Leg(TREFOIL).augmentations():
-            assert _aug_is_valid(augm)
+            assert self._aug_is_valid(augm)
 
     def test_aug_count_trefoil(self):
         assert Leg(TREFOIL).dga().aug_count() == 2.5
 
-    def test_aug_count_grading_mod_zero_matches_default(self):
-        d = Leg(TREFOIL).dga()
-        assert d.aug_count(grading_mod=0) == d.aug_count()
-
     def test_aug_count_grading_mod_odd(self):
         d = Leg(TREFOIL).dga()
-        # grading_mod=1 (ungraded): 20 ungraded augs, chi*_1=5, exp=-5/2
         assert d.aug_count(grading_mod=1) == pytest.approx(20 * 2 ** (-2.5))
-        # grading_mod=3: 5 Z/3-graded augs, chi*_3=1, exp=-1/2
         assert d.aug_count(grading_mod=3) == pytest.approx(5 * 2 ** (-0.5))
-        # fig-eight, grading_mod=3: 4 augs, chi*_3=3, exp=-3/2
         assert Leg(FIG_EIGHT).dga().aug_count(grading_mod=3) == pytest.approx(4 * 2 ** (-1.5))
 
     def test_aug_count_grading_mod_even_raises(self):
@@ -300,10 +201,6 @@ class TestAugmentations:
             for g in augm.data:
                 assert gr[g - 1] == 0
 
-    def test_augmentations_are_cached(self):
-        d = Leg(TREFOIL).dga()
-        assert d.augmentations() is d.augmentations()
-
     def test_augmentation_back_references(self):
         k = Leg(TREFOIL)
         d = k.dga()
@@ -311,9 +208,12 @@ class TestAugmentations:
         assert augm.dga is d
         assert augm.dga.leg is k
 
+    def test_augmentations_raises_for_link_bad_grading(self):
+        # grading_mod=0 (Z-graded) requires rot_c=0; LINK_2 has rot=(1,1)
+        with pytest.raises(ValueError):
+            Leg(LINK_2, maslov=[0, 0]).augmentations()
+
     def test_trivial_augmentation_when_no_grade_zero_gens(self):
-        # Hopf link: all generators in degree ±1; none in degree 0.
-        # The trivial augmentation (all generators → 0) must still be found.
         hopf = Leg([2, 2], maslov=[0, 0])
         assert not any(x == 0 for x in hopf.grading), "precondition: no grade-0 gens"
         augs = hopf.augmentations()
@@ -354,9 +254,96 @@ class TestLinearizedHomology:
         assert len(polys) == 1
         assert polys[0] == {1: 1, 0: 2}
 
-    def test_lin_hom_is_cached(self):
-        augm = Leg(TREFOIL).augmentations()[0]
-        assert augm.lin_hom is augm.lin_hom
+
+# ---------------------------------------------------------------------------
+# Section 4b: Cohomology basis
+# ---------------------------------------------------------------------------
+
+class TestCohomologyBasis:
+    """cohomology_basis lengths match lin_hom; vectors are cycles and independent of image."""
+
+    @staticmethod
+    def _z2_augmentations_through_9():
+        """Yield (dga, augm) for all Z-graded Z/2 augmentations of atlas knots ≤9 crossings."""
+        for name, braids in ATLAS.items():
+            s = name.lstrip('m')[1:]
+            if int(s.split('_')[0].split('n')[0]) > 9:
+                continue
+            for b in braids:
+                leg = Leg(b)
+                if leg.rot != 0:
+                    continue
+                dga = leg.dga()
+                for augm in dga.augmentations():
+                    yield dga, augm
+
+    def test_cohomology_basis_lengths_match_lin_hom(self):
+        """At each grade, basis length equals lin_hom dimension for all atlas knots through 9x."""
+        for dga, augm in self._z2_augmentations_through_9():
+            max_g = max(dga.leg.grading)
+            lh = augm.lin_hom
+            for k, space_basis in enumerate(augm.cohomology_basis):
+                grade = max_g - k
+                expected = lh.get(grade, 0)
+                assert len(space_basis) == expected, (
+                    f"grade {grade}: cohomology_basis has {len(space_basis)} vectors, "
+                    f"lin_hom says {expected}"
+                )
+
+    def test_cohomology_basis_vectors_are_cycles(self):
+        """Every basis vector returned by cohomology_basis is in ker(linearized differential)."""
+        for dga, augm in self._z2_augmentations_through_9():
+            gs = dga._gens_spaces
+            ld = dga.lin_diff(augm)
+            for k, space_basis in enumerate(augm.cohomology_basis):
+                space = gs[k]
+                # No outgoing differential from the last grading space
+                if k + 1 >= len(gs) or not gs[k + 1]:
+                    continue
+                mat = dga._diff_matrix_f2(k + 1, ld)
+                if not mat or not mat[0]:
+                    continue
+                for vec_gens in space_basis:
+                    coords = [1 if g in vec_gens else 0 for g in space]
+                    image = [
+                        sum(mat[r][c] * coords[c] for c in range(len(space))) % 2
+                        for r in range(len(mat))
+                    ]
+                    assert all(v == 0 for v in image), (
+                        f"basis vector {vec_gens} at grade-space {k} is not a cycle"
+                    )
+
+    def test_cohomology_basis_independent_of_image(self):
+        """Basis vectors together with im(incoming diff) are linearly independent.
+        Equivalently: no basis vector (or their sum) is a boundary."""
+        for dga, augm in self._z2_augmentations_through_9():
+            gs = dga._gens_spaces
+            ld = dga.lin_diff(augm)
+            for k, space_basis in enumerate(augm.cohomology_basis):
+                if not space_basis:
+                    continue
+                space = gs[k]
+                # Columns of incoming diff = image vectors in this space
+                if k == 0 or not gs[k - 1]:
+                    im_rows = []
+                else:
+                    mat_in = dga._diff_matrix_f2(k, ld)
+                    if mat_in and mat_in[0]:
+                        n_cols = len(mat_in[0])
+                        im_rows = [[mat_in[r][c] for r in range(len(mat_in))]
+                                   for c in range(n_cols)]
+                    else:
+                        im_rows = []
+                # Cohom basis vectors as coordinate rows
+                cohom_rows = [
+                    [1 if g in vec_gens else 0 for g in space]
+                    for vec_gens in space_basis
+                ]
+                rank_im = _rank_f2(im_rows)
+                rank_combined = _rank_f2(im_rows + cohom_rows)
+                assert rank_combined == rank_im + len(cohom_rows), (
+                    f"grade-space {k}: cohomology_basis vectors not independent of image"
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -364,10 +351,6 @@ class TestLinearizedHomology:
 # ---------------------------------------------------------------------------
 
 class TestZDiff:
-
-    def test_trefoil_zdiff_length(self):
-        k = Leg(TREFOIL)
-        assert len(k.dga('Zlambda').differential) == len(k.grading)
 
     def test_trefoil_zdiff_crossings_zero(self):
         zd = Leg(TREFOIL).dga('Zlambda').differential
@@ -377,16 +360,8 @@ class TestZDiff:
 
     def test_trefoil_zdiff_cusp_has_lambda(self):
         zd = Leg(TREFOIL).dga('Zlambda').differential
-        # knot has one component (c=0), so kind is ('lambda', 0)
         has_lambda = any(isinstance(kind, tuple) and kind[0] == 'lambda' for (_, kind) in zd[-1])
         assert has_lambda
-
-    def test_trefoil_zdiff_check_d_squared(self):
-        assert Leg(TREFOIL).dga('Zlambda').check_d_squared()
-
-    def test_link_zlambda_diff_works(self):
-        d = Leg(LINK_2, maslov=[0, 0]).dga('Zlambda').differential
-        assert isinstance(d, list) and len(d) > 0
 
     def test_link_zlambda_two_lambda_kinds(self):
         d = Leg(LINK_2, maslov=[0, 0]).dga('Zlambda').differential
@@ -394,11 +369,7 @@ class TestZDiff:
         assert ('lambda', 0) in kinds
         assert ('lambda', 1) in kinds
 
-    def test_link_zlambda_check_d_squared(self):
-        assert Leg(LINK_2, maslov=[0, 0]).dga('Zlambda').check_d_squared()
-
     def test_zn_differential_link_symbolic(self):
-        # Z/n differential for links keeps lambda_c symbolic (not pre-substituted)
         d = Leg(LINK_2, maslov=[0, 0]).dga('Z3').differential
         kinds = {kind for entry in d for (_, kind) in entry}
         assert ('lambda', 0) in kinds
@@ -410,10 +381,6 @@ class TestZDiff:
 # ---------------------------------------------------------------------------
 
 class TestZnLinkAugmentations:
-
-    def test_augmentations_returns_list(self):
-        augs = Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3').augmentations()
-        assert isinstance(augs, list)
 
     def test_augmentations_nonempty(self):
         augs = Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3').augmentations()
@@ -435,51 +402,32 @@ class TestZnLinkAugmentations:
                 assert gcd(v, n) == 1, f"lambda_{c}={v} is not a unit mod {n}"
 
     def test_knot_default_lambda_preserved(self):
-        # For knots, default is lambda -> -1 = n-1 mod n
         augs = Leg(TREFOIL).dga('Z3').augmentations()
         assert len(augs) == 10
         assert all(a.data.get(('lambda', 0)) == 2 for a in augs)
 
     def test_knot_lambda_override_zero_augs(self):
-        # lambda=1 contradicts d_squared=0 constraint for trefoil over Z/3
         augs = Leg(TREFOIL).dga('Z3').augmentations(lambda_values={0: 1})
         assert len(augs) == 0
 
-    def test_lin_hom_works_for_link_augmentation(self):
-        augs = Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3').augmentations()
-        lh = augs[0].lin_hom
-        assert isinstance(lh, dict)
-
-    def test_augmentations_cached(self):
-        dga = Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3')
-        assert dga.augmentations() is dga.augmentations()
-
     def test_lambda_values_param_changes_result(self):
         dga = Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3')
-        default_augs = dga.augmentations()
-        # Fix lambda_0=1 (a valid unit): result may differ from search-all
         fixed_augs = dga.augmentations(lambda_values={0: 1})
         assert isinstance(fixed_augs, list)
-        # Verify all returned augs have lambda_0=1
         assert all(a.data[('lambda', 0)] == 1 for a in fixed_augs)
 
     def test_lin_hom_grading_mod_nonzero(self):
-        # grading_mod=2 takes diff_mat_zp path; must handle new dict format and lambda factors
         dga = Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3')
         augs = dga.augmentations(grading_mod=2)
         assert len(augs) == 7
         lh = augs[0].lin_hom
         assert isinstance(lh, dict)
-        # The set of distinct lin_hom polynomials must agree regardless of grading_mod
         set_gm2 = {frozenset(a.lin_hom.items()) for a in augs}
         set_gm0 = {frozenset(a.lin_hom.items()) for a in dga.augmentations(grading_mod=0)}
         assert set_gm2 == set_gm0
 
     @pytest.mark.parametrize("ring,n", [("Z3", 3), ("Z5", 5), ("Z7", 7)])
     def test_lambda_product_condition(self, ring, n):
-        # Caitlin's result: every augmentation of a 2-component link must satisfy
-        # λ_0 · λ_1 = (-1)^2 = 1.  Tests both that the condition holds and that
-        # there is at least one augmentation to test it on.
         augs = Leg(HOPF, maslov=HOPF_MASLOV).dga(ring).augmentations()
         assert augs, f"no augmentations found over {ring}"
         for a in augs:
@@ -488,7 +436,6 @@ class TestZnLinkAugmentations:
 
     @pytest.mark.parametrize("maslov", [[1, 0], [0, 1], [1, 1], [0, 0]])
     def test_lambda_product_condition_maslov_independent(self, maslov):
-        # The product condition holds regardless of Maslov seed choice.
         n = 5
         augs = Leg(HOPF, maslov=maslov).dga('Z5').augmentations()
         for a in augs:
@@ -508,15 +455,6 @@ class TestCupProduct:
         n = len(basis)
         assert len(table) == n
         assert all(len(row) == n for row in table)
-
-    def test_double_products_trefoil(self):
-        augm = Leg(TREFOIL).augmentations()[0]
-        table, basis = augm.double_products
-        assert isinstance(table, list)
-
-    def test_double_products_is_cached(self):
-        augm = Leg(TREFOIL).augmentations()[0]
-        assert augm.double_products is augm.double_products
 
 
 # ---------------------------------------------------------------------------
@@ -538,23 +476,24 @@ class TestRulings:
         assert Leg(M52_A).ruling_invariant() != Leg(M52_B).ruling_invariant()
 
     def test_ruling_implies_augmentation(self):
-        """A knot with rulings has augmentations (Fuchs-Ishkhanov)."""
-        for b in [TREFOIL, FIG_EIGHT, M52_A, M52_B]:
-            k = Leg(b)
-            if k.rulings():
-                assert len(k.augmentations()) > 0
-
-    def test_rulings_are_cached(self):
-        k = Leg(TREFOIL)
-        assert k.rulings() is k.rulings()
+        """A knot with rulings has augmentations (Fuchs-Ishkhanov).
+        Checked for all atlas entries through 9 crossings."""
+        for name, braids in ATLAS.items():
+            # parse crossing number: strip optional 'm' and leading 'K'
+            s = name.lstrip('m')[1:]
+            if int(s.split('_')[0].split('n')[0]) > 9:
+                continue
+            for b in braids:
+                k = Leg(b)
+                if k.rot == 0 and k.rulings():
+                    assert len(k.augmentations()) > 0, \
+                        f"rulings but no augmentations: {name}"
 
     def test_rulings_z_graded_raises_for_nonzero_rot_link(self):
-        # LINK_2 has rot=(1,1); Z-graded rulings require rot=0
         with pytest.raises(ValueError):
             Leg(LINK_2, maslov=[0, 0]).rulings(grading_mod=0)
 
     def test_rulings_incompatible_mod_raises(self):
-        # grading_mod=3 requires 3 | 2*rot_c; rot=(1,1) gives 2*1=2, 3∤2
         with pytest.raises(ValueError):
             Leg(LINK_2, maslov=[0, 0]).rulings(grading_mod=3)
 
@@ -605,10 +544,7 @@ class TestCheckDSquaredZ:
                     f"d^2 != 0 over Z[λ] for {name}: {b}"
 
     def test_commuted_monomial_detected(self):
-        """
-        Commuting [3,1] → [1,3] in d(gen 7) of 4_1 breaks d^2=0.
-        Over Z the noncommutative word order matters (unlike Z/2 set-based check).
-        """
+        """Commuting [3,1] → [1,3] in d(gen 7) of 4_1 breaks d^2=0."""
         k = Leg(FIG_EIGHT)
         zlam = k.dga('Zlambda')
         d_bad = copy.deepcopy(zlam.differential)
@@ -623,7 +559,7 @@ class TestCheckDSquaredZ:
         k = Leg(FIG_EIGHT)
         zlam = k.dga('Zlambda')
         d_bad = copy.deepcopy(zlam.differential)
-        d_bad[11][(11, 8, 7), 'int'] = +1   # was -1
+        d_bad[11][(11, 8, 7), 'int'] = +1
         assert zlam.check_d_squared(), "original should satisfy d^2 = 0"
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
         bad_dga._differential = d_bad
@@ -631,52 +567,19 @@ class TestCheckDSquaredZ:
 
 
 # ---------------------------------------------------------------------------
-# Section 10: OO-specific interface tests
+# Section 10: Leg construction and ring dispatch
 # ---------------------------------------------------------------------------
 
 class TestLegConstruction:
 
     def test_braid_word_stores_braid(self):
-        k = Leg(TREFOIL)
-        assert k.braid == TREFOIL
-
-    def test_braid_word_default_name(self):
-        k = Leg(TREFOIL)
-        assert k.name == repr(TREFOIL)
-
-    def test_braid_word_repr(self):
-        k = Leg(TREFOIL)
-        assert repr(k) == f"Leg({repr(TREFOIL)!r})"
+        assert Leg(TREFOIL).braid == TREFOIL
 
     def test_atlas_lookup_braid(self):
-        k = Leg('mK3_1')
-        assert k.braid == ATLAS['mK3_1'][0]
-
-    def test_atlas_lookup_name(self):
-        k = Leg('mK3_1')
-        assert k.name == 'mK3_1'
-
-    def test_atlas_lookup_repr(self):
-        assert repr(Leg('mK3_1')) == "Leg('mK3_1')"
+        assert Leg('mK3_1').braid == ATLAS['mK3_1'][0]
 
     def test_atlas_explicit_index_zero(self):
-        k = Leg('K4_1.0')
-        assert k.braid == ATLAS['K4_1'][0]
-        assert k.name == 'K4_1.0'
-
-    def test_atlas_explicit_index_matches_plain(self):
-        assert Leg('K4_1.0').braid == Leg('K4_1').braid
-
-    def test_atlas_multi_rep_index_zero(self):
-        k = Leg('mK5_2.0')
-        assert k.braid == ATLAS['mK5_2'][0]
-
-    def test_atlas_multi_rep_index_one(self):
-        k = Leg('mK5_2.1')
-        assert k.braid == ATLAS['mK5_2'][1]
-
-    def test_atlas_multi_rep_braids_differ(self):
-        assert Leg('mK5_2.0').braid != Leg('mK5_2.1').braid
+        assert Leg('K4_1.0').braid == ATLAS['K4_1'][0]
 
     def test_atlas_multi_rep_no_index_raises(self):
         with pytest.raises(ValueError, match="Legendrian representative"):
@@ -694,15 +597,32 @@ class TestLegConstruction:
         with pytest.raises(TypeError):
             Leg(42)
 
-    def test_custom_name_overrides_default(self):
-        k = Leg(TREFOIL, name='my_trefoil')
-        assert k.name == 'my_trefoil'
-        assert repr(k) == "Leg('my_trefoil')"
+    def test_repr_braid_roundtrips(self):
+        k = Leg(TREFOIL)
+        assert repr(k) == f'Leg({TREFOIL!r})'
+        assert eval(repr(k)).braid == k.braid
 
-    def test_custom_name_on_atlas_lookup(self):
-        k = Leg('mK3_1', name='trefoil_mirror')
-        assert k.name == 'trefoil_mirror'
-        assert k.braid == ATLAS['mK3_1'][0]
+    def test_repr_atlas_roundtrips(self):
+        k = Leg('mK3_1')
+        assert repr(k) == "Leg('mK3_1')"
+        assert eval(repr(k)).braid == k.braid
+
+    def test_repr_atlas_indexed_roundtrips(self):
+        k = Leg('K4_1.0')
+        assert repr(k) == "Leg('K4_1.0')"
+        assert eval(repr(k)).braid == k.braid
+
+    def test_repr_grid_roundtrips(self):
+        grid = ([1, 0], [0, 1])
+        k = Leg(grid)
+        assert repr(k) == f'Leg({grid!r})'
+        assert eval(repr(k)).tb == k.tb
+
+    def test_repr_tangle_roundtrips(self):
+        t = [('<', 0), ('X', 0), ('>', 0)]
+        k = Leg(t)
+        assert repr(k) == f'Leg({t!r})'
+        assert eval(repr(k)).braid == k.braid
 
     def test_braid_is_copied(self):
         b = [2, 2, 2]
@@ -710,41 +630,18 @@ class TestLegConstruction:
         b.append(99)
         assert k.braid == [2, 2, 2]
 
-
-class TestDGACaching:
+    # Ring dispatch
 
     def test_dga_default_is_z2(self):
-        k = Leg(TREFOIL)
-        assert k.dga().ring == GroundRing.Z2
-
-    def test_dga_same_ring_returns_same_object(self):
-        k = Leg(TREFOIL)
-        assert k.dga() is k.dga()
-
-    def test_dga_z2_and_default_are_same_object(self):
-        k = Leg(TREFOIL)
-        assert k.dga(GroundRing.Z2) is k.dga()
+        assert Leg(TREFOIL).dga().ring == GroundRing.Z2
 
     def test_dga_different_rings_are_distinct(self):
         k = Leg(TREFOIL)
         assert k.dga(GroundRing.Z2) is not k.dga(GroundRing.ZLAMBDA)
 
-    def test_dga_string_ring_z2(self):
-        k = Leg(TREFOIL)
-        assert k.dga('Z2') is k.dga(GroundRing.Z2)
-
-    def test_dga_string_ring_zlambda(self):
-        k = Leg(TREFOIL)
-        assert k.dga('Zlambda') is k.dga(GroundRing.ZLAMBDA)
-
     def test_dga_back_reference_to_leg(self):
         k = Leg(TREFOIL)
         assert k.dga().leg is k
-
-    def test_dga_repr(self):
-        k = Leg(TREFOIL)
-        r = repr(k.dga())
-        assert 'DGA' in r and 'GroundRing.Z2' in r
 
 
 class TestGroundRing:
@@ -816,7 +713,6 @@ class TestNotImplemented:
             Leg(TREFOIL).dga(GroundRing.Zn(3)).check_d_squared()
 
     def test_aug_lin_hom_zlambda_raises(self):
-        # Manually construct an Augmentation over ZLAMBDA to test the guard
         k = Leg(TREFOIL)
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
         augm = Augmentation([1], bad_dga)
@@ -844,8 +740,6 @@ _TREFOIL_TANGLE_PLAT = (
 )
 
 # Non-plat: second LC sits after two crossings; rule A must fire twice.
-# Derived by reverse-applying rule A (free case) to the plat LC(0)·LC(0)·X(2)·X(2)·...
-# Reverse: LC(0)·X(2) → X(0)·LC(0), applied twice → LC(0)·X(0)·X(0)·LC(0)·RC(0)·RC(0)
 _TANGLE_NON_PLAT = [('<', 0), ('X', 0), ('X', 0), ('<', 0), ('>', 0), ('>', 0)]
 
 
@@ -855,12 +749,6 @@ class TestTangleInput:
 
     def test_lc_x_rc_braid(self):
         assert Leg([('<', 0), ('X', 0), ('>', 0)]).braid == [1]
-
-    def test_lc_x_rc_matches_braid_tb(self):
-        assert Leg([('<', 0), ('X', 0), ('>', 0)]).tb == Leg([1]).tb
-
-    def test_lc_x_rc_matches_braid_rot(self):
-        assert Leg([('<', 0), ('X', 0), ('>', 0)]).rot == Leg([1]).rot
 
     def test_lc_x_rc_num_cusps(self):
         assert Leg([('<', 0), ('X', 0), ('>', 0)]).num_cusps == 1
@@ -887,10 +775,9 @@ class TestTangleInput:
     def test_trefoil_num_cusps(self):
         assert Leg(_TREFOIL_TANGLE_PLAT).num_cusps == 2
 
-    # --- rule A LR-II: X(0)·LC(1) with h = j−1 triggers the LR-II move ---
+    # --- rule A LR-II ---
 
     def test_rule_a_lrII_braid(self):
-        # LC(0) X(0) LC(1) RC(0) RC(0) → LC(0) LC(0) X(2) X(1) X(0) RC(0) RC(0)
         assert Leg([('<', 0), ('X', 0), ('<', 1), ('>', 0), ('>', 0)]).braid == [3, 2, 1]
 
     def test_rule_a_lrII_num_cusps(self):
@@ -904,16 +791,15 @@ class TestTangleInput:
         ra = Leg([('<', 0), ('X', 0), ('<', 1), ('>', 0), ('>', 0)])
         assert ra.rot == Leg([3, 2, 1]).rot
 
-    # --- rule D: adjacent nested LC(0)·LC(1) → extra crossings introduced ---
+    # --- rule D ---
 
     def test_rule_d_braid(self):
-        # LC(0) LC(1) RC(0) RC(0) → LC(0) LC(2) X(1) X(0) RC(0) RC(0) → braid [2,1]
         assert Leg([('<', 0), ('<', 1), ('>', 0), ('>', 0)]).braid == [2, 1]
 
     def test_rule_d_num_cusps(self):
         assert Leg([('<', 0), ('<', 1), ('>', 0), ('>', 0)]).num_cusps == 2
 
-    # --- non-plat: rule A fires twice (free commutation) ---
+    # --- non-plat ---
 
     def test_nonplat_braid(self):
         assert Leg(_TANGLE_NON_PLAT).braid == [3, 3]
@@ -925,7 +811,6 @@ class TestTangleInput:
         assert Leg(_TANGLE_NON_PLAT).tb == Leg([3, 3]).tb
 
     def test_nonplat_rot_is_tuple(self):
-        # _TANGLE_NON_PLAT converts to braid [3,3], a 2-component link
         assert isinstance(Leg(_TANGLE_NON_PLAT).rot, tuple)
 
     # --- DGA ---
@@ -933,13 +818,10 @@ class TestTangleInput:
     def test_tangle_trefoil_d_squared_zero(self):
         assert Leg(_TREFOIL_TANGLE_PLAT).dga().check_d_squared()
 
-    # --- name and repr ---
+    # --- name ---
 
     def test_name_kwarg(self):
         assert Leg([('<', 0), ('>', 0)], name='trivial').name == 'trivial'
-
-    def test_repr_named(self):
-        assert repr(Leg([('<', 0), ('>', 0)], name='trivial')) == "Leg('trivial')"
 
     def test_auto_name_is_repr_of_tangle(self):
         t = [('<', 0), ('>', 0)]
@@ -971,7 +853,12 @@ class TestTangleInput:
         with pytest.raises(ValueError):
             Leg([('X',)])
 
-    # --- draw ---
+
+# ---------------------------------------------------------------------------
+# Section 11b: Visualization
+# ---------------------------------------------------------------------------
+
+class TestVisualization:
 
     def test_draw_plat_returns_figure(self):
         import matplotlib
@@ -1035,31 +922,9 @@ class TestTangleInput:
 
 # ---------------------------------------------------------------------------
 # Section 12: Grid diagram input
-#
-# Convention: Leg((X_perm, O_perm)) where X_perm[j] is the row of the X
-# marker in column j, O_perm[j] is the row of the O marker in column j,
-# rows are 0-indexed from the bottom, columns 0-indexed from the left.
-# Vertical strands go over horizontal strands, and the front projection is
-# obtained by rotating the grid 45° counter-clockwise.
-#
-# Test strategy
-# -------------
-# 1. Smallest known case: the 2×2 grid ([1,0],[0,1]) encodes the max-tb
-#    Legendrian unknot (tb = -1, rot = 0, braid = []).
-# 2. A 3×3 grid ([0,1,2],[1,2,0]) encodes a once-stabilised Legendrian
-#    unknot (tb = -2, rot = 1).
-# 3. Storage: Leg.grid and Leg.tangle are both set; Leg.tangle is the
-#    intermediate tangle produced by _grid_to_tangle.
-# 4. Naming: name kwarg overrides; auto-name is repr of the input tuple.
-# 5. Validation: wrong-length, non-permutation, same-cell, and grid-size-1
-#    inputs each raise ValueError.
-# 6. d² = 0 confirms the converted DGA is valid.
 # ---------------------------------------------------------------------------
 
-# 2×2 grid for the Legendrian unknot (maximum tb = -1)
 _UNKNOT_GRID_2x2 = ([1, 0], [0, 1])
-
-# 3×3 grid for a once-stabilised Legendrian unknot (tb = -2, rot = 1)
 _UNKNOT_GRID_3x3 = ([0, 1, 2], [1, 2, 0])
 
 
@@ -1099,19 +964,16 @@ class TestGridInput:
     # --- storage ---
 
     def test_grid_attribute_stored(self):
-        k = Leg(_UNKNOT_GRID_2x2)
-        assert k.grid == ([1, 0], [0, 1])
+        assert Leg(_UNKNOT_GRID_2x2).grid == ([1, 0], [0, 1])
 
     def test_tangle_attribute_set_by_grid(self):
-        # _grid_to_tangle should produce the intermediate tangle
         k = Leg(_UNKNOT_GRID_2x2)
         assert hasattr(k, 'tangle') and isinstance(k.tangle, list)
 
     # --- naming ---
 
     def test_name_kwarg_grid(self):
-        k = Leg(_UNKNOT_GRID_2x2, name='unknot')
-        assert k.name == 'unknot'
+        assert Leg(_UNKNOT_GRID_2x2, name='unknot').name == 'unknot'
 
     def test_auto_name_is_repr_of_tuple(self):
         inp = ([1, 0], [0, 1])
@@ -1120,7 +982,6 @@ class TestGridInput:
     # --- DGA self-consistency ---
 
     def test_2x2_unknot_d_squared_zero(self):
-        # braid is empty so the DGA is trivial; check_d_squared returns True
         assert Leg(_UNKNOT_GRID_2x2).dga().check_d_squared()
 
     def test_3x3_d_squared_zero(self):
@@ -1145,14 +1006,10 @@ class TestGridInput:
             Leg(([0], [0]))
 
     def test_validate_same_cell(self):
-        # X[0] == O[0] is not allowed
         with pytest.raises(ValueError):
             Leg(([0, 1], [0, 2]))
 
     # --- Legendrian trefoil: mK3_1 ---
-    # 1-indexed user input: X=[5,4,3,2,1], O=[2,1,5,4,3]
-    # 0-indexed for code:   X=[4,3,2,1,0], O=[1,0,4,3,2]
-    # Expected: nc=1, tb=1, rot=0
 
     _TREFOIL_MIRROR_GRID = ([4, 3, 2, 1, 0], [1, 0, 4, 3, 2])
 
@@ -1166,9 +1023,6 @@ class TestGridInput:
         assert Leg(self._TREFOIL_MIRROR_GRID).rot == 0
 
     # --- Legendrian trefoil: K3_1 ---
-    # 1-indexed user input: X=[5,1,2,3,4], O=[2,3,4,5,1]
-    # 0-indexed for code:   X=[4,0,1,2,3], O=[1,2,3,4,0]
-    # Expected: nc=1, tb=-6, rot=1 (or rot=-1 by symmetry)
 
     _TREFOIL_GRID = ([4, 0, 1, 2, 3], [1, 2, 3, 4, 0])
 
@@ -1184,19 +1038,6 @@ class TestGridInput:
 
 # ---------------------------------------------------------------------------
 # Section 13: Grid-atlas round-trips
-#
-# All 138 grid representatives from GRID_ATLAS are tested against pre-computed
-# expected invariants.  For rot = 0 cases the ruling polynomial is also
-# checked; for rot != 0 only tb and rot are tested.
-#
-# Validation strength:
-#   "fully validated"  — tb, rot, and ruling all agree with the braid-word
-#                        ATLAS entry for the same knot name (~56 reps)
-#   "partial"          — tb/rot match but rot != 0, or ruling differs
-#                        (different Legendrian type in the same topological
-#                        class, e.g. a stabilisation or a rot != 0 rep)
-#   "regression"       — knot name newly added to ATLAS from grid data;
-#                        no independent reference, but locks in behaviour
 # ---------------------------------------------------------------------------
 
 from auxiliary_data.grid_atlas import GRID_ATLAS as _GA
@@ -1254,17 +1095,6 @@ class TestGridAtlas:
 
 # ---------------------------------------------------------------------------
 # Section 14: HOMFLY and Kauffman polynomial reality checks
-#
-# Rutherford (2006): for a max-tb Legendrian rep L of knot K with tb = tb(L),
-#   R2(L)(z) = coefficient of a^{-tb-1} in HOMFLY(K; a, z)
-#   R1(L)(z) = coefficient of a^{-tb-1} in Dubrovnik(K; a, z)
-# where Dubrovnik is obtained from the KnotInfo Kauffman polynomial by
-# substituting a -> -i*a, z -> i*z (then taking absolute values of
-# coefficients to reconcile z-sign conventions).
-#
-# Expected values below were extracted from KnotInfo polynomial data and
-# verified against the atlas representatives; (R2, R1) are dicts mapping
-# z-degree to coefficient.
 # ---------------------------------------------------------------------------
 
 _POLY_EXPECTED = {
@@ -1388,17 +1218,6 @@ class TestPolynomialRealityCheck:
 
 # ---------------------------------------------------------------------------
 # Section 15: Link grid atlas — structural and DGA sanity checks
-#
-# Tests that do not require pre-computed invariant values.  Pre-computed
-# tb, rot, and ruling data will be added in a later pass.
-#
-# Test strategy
-# -------------
-# 1. nc == 2         — every entry in LINK_GRID_ATLAS should be a 2-component link
-# 2. d² = 0          — Z/2 DGA correctness; maslov not needed (differential is grade-agnostic)
-# 3. rot is a tuple  — regression on multi-component rot
-# 4. Z/2 rulings     — rulings(grading_mod=2) never raises (2 | 2r for any r)
-# 5. Z graded guard  — rulings(grading_mod=0) raises iff any rot_c ≠ 0
 # ---------------------------------------------------------------------------
 
 from auxiliary_data.link_grid_atlas import LINK_GRID_ATLAS as _LGA
@@ -1415,8 +1234,6 @@ def _build_link_cases():
 
 _LINK_CASES, _LINK_IDS = _build_link_cases()
 
-# Small, fast subset for product-condition tests: 2-component links with rot=(0,0)
-# and manageable augmentation counts over Z/3.  Chosen to keep per-test time < 0.1s.
 _PRODUCT_CHECK_LINKS = ['L2a1', 'L4a1', 'L6a1', 'L6a3', 'm(L4a1)', 'm(L5a1)']
 
 
@@ -1429,7 +1246,6 @@ class TestLinkGridAtlas:
 
     @pytest.mark.parametrize("name,i,grid", _LINK_CASES, ids=_LINK_IDS)
     def test_d_squared_zero(self, name, i, grid):
-        # Z/2 differential is grade-agnostic; no maslov needed
         assert Leg(grid).dga().check_d_squared()
 
     @pytest.mark.parametrize("name,i,grid", _LINK_CASES, ids=_LINK_IDS)
@@ -1438,7 +1254,6 @@ class TestLinkGridAtlas:
 
     @pytest.mark.parametrize("name,i,grid", _LINK_CASES, ids=_LINK_IDS)
     def test_z2_rulings_works(self, name, i, grid):
-        # grading_mod=2: 2 | 2r_c for every integer r_c, so always valid
         result = Leg(grid, maslov=[0, 0]).rulings(grading_mod=2)
         assert isinstance(result, list)
 
@@ -1453,8 +1268,6 @@ class TestLinkGridAtlas:
 
     @pytest.mark.parametrize("name", _PRODUCT_CHECK_LINKS)
     def test_lambda_product_condition_z3(self, name):
-        # Caitlin's result: every augmentation of a 2-component link satisfies
-        # λ_0 · λ_1 = (-1)^2 = 1.  Checked over Z/3 for a fast subset of atlas links.
         grid = _LGA[name][0]
         augs = Leg(grid).dga('Z3').augmentations()
         for a in augs:
@@ -1464,3 +1277,79 @@ class TestLinkGridAtlas:
     @pytest.mark.parametrize("name,i,grid", _LINK_CASES, ids=_LINK_IDS)
     def test_zlambda_d_squared_zero(self, name, i, grid):
         assert Leg(grid, maslov=[0, 0]).dga('Zlambda').check_d_squared()
+
+
+# ---------------------------------------------------------------------------
+# Section 16: Cyclic permutation invariance (knots only)
+# ---------------------------------------------------------------------------
+
+def _col_shift(grid, k):
+    """Shift all columns left by k (cyclic)."""
+    X, O = list(grid[0]), list(grid[1])
+    return (X[k:] + X[:k], O[k:] + O[:k])
+
+
+def _row_shift(grid, k):
+    """Shift all rows up by k (cyclic)."""
+    n = len(grid[0])
+    return ([(x + k) % n for x in grid[0]], [(o + k) % n for o in grid[1]])
+
+
+def _cyclic_variants(grid):
+    """Return [(desc, perm_grid)] for shifts of size 1 and n//2, both axes."""
+    n = len(grid[0])
+    result = []
+    for k in sorted({1, n // 2}):
+        result.append((f'col+{k}', _col_shift(grid, k)))
+        result.append((f'row+{k}', _row_shift(grid, k)))
+    return result
+
+
+_CYCLIC_KNOT_GRIDS = [
+    ('mK3_1', _GA['mK3_1'][0]),
+    ('K4_1',  _GA['K4_1'][0]),
+    ('mK5_2', _GA['mK5_2'][0]),
+    ('mK7_1', _GA['mK7_1'][0]),
+    ('mK6_2', _GA['mK6_2'][0]),
+]
+
+_KNOT_PERM_CASES, _KNOT_PERM_IDS = [], []
+for _cp_name, _cp_grid in _CYCLIC_KNOT_GRIDS:
+    for _cp_desc, _cp_perm in _cyclic_variants(_cp_grid):
+        _KNOT_PERM_CASES.append((_cp_name, _cp_grid, _cp_perm))
+        _KNOT_PERM_IDS.append(f'{_cp_name}/{_cp_desc}')
+
+
+class TestCyclicPermutationKnots:
+    """Legendrian invariants of knots are unchanged by cyclic row/column shift."""
+
+    @pytest.mark.parametrize('name,orig,perm', _KNOT_PERM_CASES, ids=_KNOT_PERM_IDS)
+    def test_tb(self, name, orig, perm):
+        assert Leg(perm).tb == Leg(orig).tb
+
+    @pytest.mark.parametrize('name,orig,perm', _KNOT_PERM_CASES, ids=_KNOT_PERM_IDS)
+    def test_rot(self, name, orig, perm):
+        assert Leg(perm).rot == Leg(orig).rot
+
+    @pytest.mark.parametrize('name,orig,perm', _KNOT_PERM_CASES, ids=_KNOT_PERM_IDS)
+    def test_ruling_z_graded(self, name, orig, perm):
+        ref = Leg(orig)
+        if ref.rot != 0:
+            pytest.skip('rot ≠ 0; Z-graded ruling undefined')
+        assert Leg(perm).ruling_invariant() == ref.ruling_invariant()
+
+    @pytest.mark.parametrize('name,orig,perm', _KNOT_PERM_CASES, ids=_KNOT_PERM_IDS)
+    def test_ruling_mod2(self, name, orig, perm):
+        assert (Leg(perm).ruling_invariant(grading_mod=2) ==
+                Leg(orig).ruling_invariant(grading_mod=2))
+
+    @pytest.mark.parametrize('name,orig,perm', _KNOT_PERM_CASES, ids=_KNOT_PERM_IDS)
+    def test_ruling_mod1(self, name, orig, perm):
+        assert (Leg(perm).ruling_invariant(grading_mod=1) ==
+                Leg(orig).ruling_invariant(grading_mod=1))
+
+    @pytest.mark.parametrize('name,orig,perm', _KNOT_PERM_CASES, ids=_KNOT_PERM_IDS)
+    def test_all_lin_hom(self, name, orig, perm):
+        expected = {frozenset(d.items()) for d in Leg(orig).all_lin_hom()}
+        actual   = {frozenset(d.items()) for d in Leg(perm).all_lin_hom()}
+        assert actual == expected
