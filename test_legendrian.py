@@ -8,10 +8,15 @@ Single:    pytest test_legendrian.py::TestClassicalInvariants::test_trefoil_tb
 """
 
 import copy
+from collections import Counter
+from itertools import combinations, product
+from math import gcd as _gcd
+
 import pytest
 
 from legendrian import (
     Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS, _rank_f2,
+    AugSearchLimitError, DEFAULT_AUG_SEARCH_LIMIT,
 )
 
 
@@ -1380,3 +1385,451 @@ class TestCyclicPermutationKnots:
         expected = {frozenset(d.items()) for d in Leg(orig).all_lin_hom()}
         actual   = {frozenset(d.items()) for d in Leg(perm).all_lin_hom()}
         assert actual == expected
+
+
+# ---------------------------------------------------------------------------
+# Section 17: Reference augmentation implementations
+#
+# Verbatim copies of ac / aug_q / aug_zn from DGA.augmentations(), lifted to
+# module scope with gr and r passed explicitly.  Used to verify that any future
+# optimisation of the production code produces identical output.
+# ---------------------------------------------------------------------------
+
+def _ref_rmv(dd, z):
+    z_set = set(z)
+    return [[m for m in poly if not z_set.intersection(m)] for poly in dd]
+
+
+def _ref_sub(dd, a):
+    a_set = set(a)
+    return [[[x for x in m if x not in a_set] for m in poly] for poly in dd]
+
+
+def _ref_trim(dd):
+    def mod2(poly):
+        cnt = Counter(tuple(sorted(m)) for m in poly)
+        return [list(k) for k, v in cnt.items() if v % 2 == 1]
+    reduced = [mod2(poly) for poly in dd]
+    seen, result = set(), []
+    for poly in reduced:
+        if not poly:
+            continue
+        key = frozenset(tuple(m) for m in poly)
+        if key not in seen:
+            seen.add(key)
+            result.append(poly)
+    return result
+
+
+def _ref_ac(dd, grading_mod, gr, r):
+    """Reference Z/2 constraint propagation (ac), with gr/r as explicit params."""
+    a1_local: list = []
+    g = gr[:]
+    if grading_mod == 0 and isinstance(r, int) and r != 0:
+        g = [x % (2 * r) for x in g]
+
+    def is_active(x):
+        return x == 0 if grading_mod == 0 else x % grading_mod == 0
+
+    def is_grade_one(x):
+        if grading_mod == 0: return x == 1
+        if grading_mod == 1: return True
+        return x % grading_mod == 1
+
+    aQ_l = [i + 1 for i, x in enumerate(g) if is_active(x)]
+    a0_l = [i + 1 for i in range(len(g)) if i + 1 not in set(aQ_l)]
+    grade1_idx = [i for i, x in enumerate(g) if is_grade_one(x)]
+    work = _ref_trim(_ref_rmv([dd[i] for i in grade1_idx], a0_l))
+
+    def is_impossible(w): return any(poly == [[]] for poly in w)
+    def get_c0(w): return sorted({poly[0][0] for poly in w if len(poly) == 1 and len(poly[0]) == 1})
+    def get_c1(w):
+        res = []
+        for poly in w:
+            if len(poly) == 2 and [] in poly:
+                others = [m for m in poly if m]
+                if len(others) == 1:
+                    res.extend(others[0])
+        return sorted(set(res))
+
+    if is_impossible(work):
+        return None, None, None, None
+    c0, c1 = get_c0(work), get_c1(work)
+    while c0 or c1:
+        if set(c0) & set(c1):
+            return None, None, None, None
+        work = _ref_trim(_ref_sub(_ref_rmv(work, c0), c1))
+        aQ_l = [x for x in aQ_l if x not in c0 and x not in c1]
+        a1_local = sorted(set(a1_local) | set(c1))
+        a0_l = sorted(set(a0_l) | set(c0))
+        if is_impossible(work):
+            return None, None, None, None
+        c0, c1 = get_c0(work), get_c1(work)
+    return aQ_l, a1_local, a0_l, work
+
+
+def _ref_aug_q(dd, s):
+    """Reference Z/2 augmentation verifier (aug_q)."""
+    s_set = set(s)
+    for poly in dd:
+        subbed = [[x for x in m if x not in s_set] for m in poly]
+        if sum(1 for m in subbed if not m) % 2 != 0:
+            return False
+    return True
+
+
+def _ref_aug_zn(zn_d, grading_mod, n, num_comp, lv_inner, gr, r):
+    """Reference Z/n brute-force augmentation search (aug_zn), with gr/r explicit."""
+    g_eff = [x % (2 * r) for x in gr] if (grading_mod == 0 and isinstance(r, int) and r != 0) else gr[:]
+
+    def is_grade0(x):
+        return x == 0 if grading_mod == 0 else x % grading_mod == 0
+
+    def is_grade1(x):
+        if grading_mod == 0: return x == 1
+        if grading_mod == 1: return True
+        return x % grading_mod == 1
+
+    grade0_gens = [i + 1 for i, x in enumerate(g_eff) if is_grade0(x)]
+    grade1_gens = [i + 1 for i, x in enumerate(g_eff) if is_grade1(x)]
+    grade0_set = set(grade0_gens)
+
+    units = [v for v in range(1, n) if _gcd(v, n) == 1]
+    lambda_ranges = [
+        [lv_inner[c]] if (lv_inner is not None and c in lv_inner) else units
+        for c in range(num_comp)
+    ]
+
+    conditions = [
+        [(w, kind, coeff) for (w, kind), coeff in zn_d[g1 - 1].items()
+         if all(gi in grade0_set for gi in w)]
+        for g1 in grade1_gens
+    ]
+
+    def eval_cond(poly_terms, augm_dict):
+        total = 0
+        for word, kind, coeff in poly_terms:
+            if isinstance(kind, tuple):
+                lam_val = augm_dict.get(('lambda', kind[1]), 1)
+                lam_factor = lam_val if kind[0] == 'lambda' else pow(lam_val, -1, n)
+            else:
+                lam_factor = 1
+            term = (coeff * lam_factor) % n
+            for gen in word:
+                term = (term * augm_dict.get(gen, 0)) % n
+            total = (total + term) % n
+        return total
+
+    result = []
+    for gen_vals in product(range(n), repeat=len(grade0_gens)):
+        base = dict(zip(grade0_gens, gen_vals))
+        for lam_vals in product(*lambda_ranges):
+            augm_dict = dict(base)
+            for c, v in enumerate(lam_vals):
+                augm_dict[('lambda', c)] = v
+            if all(eval_cond(cond, augm_dict) == 0 for cond in conditions):
+                result.append(dict(augm_dict))
+    return result
+
+
+def _ref_augmentations_z2(dga, grading_mod=0):
+    """Run the reference Z/2 pipeline; return list of sorted generator-index lists."""
+    d = dga.differential
+    gr = dga.leg.grading
+    r = dga.leg.rot
+    aQ, a1, a0, d_red = _ref_ac(d, grading_mod, gr, r)
+    if aQ is None:
+        return []
+    if not aQ and not a1:
+        return [[]]
+    result = []
+    for sz in range(len(aQ) + 1):
+        for subset in combinations(aQ, sz):
+            s = sorted(a1 + list(subset))
+            if _ref_aug_q(d_red, s):
+                result.append(s)
+    return result
+
+
+def _ref_augmentations_zn(dga, grading_mod=0, lambda_values=None):
+    """Run the reference Z/n pipeline; return list of augmentation dicts."""
+    n = dga.ring.modulus
+    num_comp = dga.leg.num_components
+    gr = dga.leg.grading
+    r = dga.leg.rot
+    if lambda_values is not None:
+        lv = lambda_values
+    elif num_comp == 1:
+        lv = {0: n - 1}
+    else:
+        lv = None
+    return _ref_aug_zn(dga.differential, grading_mod, n, num_comp, lv, gr, r)
+
+
+_AUG_Z2_CASES = [
+    ('trefoil',  Leg(TREFOIL).dga(GroundRing.Z2)),
+    ('fig_eight', Leg(FIG_EIGHT).dga(GroundRing.Z2)),
+    ('M52_A',    Leg(M52_A).dga(GroundRing.Z2)),
+    ('M52_B',    Leg(M52_B).dga(GroundRing.Z2)),
+]
+
+_AUG_ZN_CASES = [
+    ('trefoil_Z3',      Leg(TREFOIL).dga('Z3'),                          0,  None),
+    ('trefoil_Z3_lv1',  Leg(TREFOIL).dga('Z3'),                          0,  {0: 1}),
+    ('hopf_Z3',         Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3'),         0,  None),
+    ('hopf_Z3_lv01',    Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3'),         0,  {0: 1}),
+]
+
+
+class TestAugReferenceImpl:
+    """Production augmentations() output matches the copied reference implementations."""
+
+    @pytest.mark.parametrize('name,dga', _AUG_Z2_CASES, ids=[c[0] for c in _AUG_Z2_CASES])
+    def test_z2_count_matches_reference(self, name, dga):
+        prod = dga.augmentations()
+        ref  = _ref_augmentations_z2(dga)
+        assert len(prod) == len(ref)
+
+    @pytest.mark.parametrize('name,dga', _AUG_Z2_CASES, ids=[c[0] for c in _AUG_Z2_CASES])
+    def test_z2_set_matches_reference(self, name, dga):
+        prod = {frozenset(a.data) for a in dga.augmentations()}
+        ref  = {frozenset(raw)   for raw in _ref_augmentations_z2(dga)}
+        assert prod == ref
+
+    @pytest.mark.parametrize('name,dga,gm,lv', _AUG_ZN_CASES, ids=[c[0] for c in _AUG_ZN_CASES])
+    def test_zn_count_matches_reference(self, name, dga, gm, lv):
+        prod = dga.augmentations(grading_mod=gm, lambda_values=lv)
+        ref  = _ref_augmentations_zn(dga, grading_mod=gm, lambda_values=lv)
+        assert len(prod) == len(ref)
+
+    @pytest.mark.parametrize('name,dga,gm,lv', _AUG_ZN_CASES, ids=[c[0] for c in _AUG_ZN_CASES])
+    def test_zn_set_matches_reference(self, name, dga, gm, lv):
+        prod = {frozenset(a.data.items()) for a in dga.augmentations(grading_mod=gm, lambda_values=lv)}
+        ref  = {frozenset(d.items())      for d  in _ref_augmentations_zn(dga, grading_mod=gm, lambda_values=lv)}
+        assert prod == ref
+
+    # algorithm='zn' on Z/2 DGAs: new linear-presolve path should match old ac/aug_q path.
+    @pytest.mark.parametrize('name,dga', _AUG_Z2_CASES, ids=[c[0] for c in _AUG_Z2_CASES])
+    def test_z2_zn_path_count_matches_reference(self, name, dga):
+        prod = dga.augmentations(algorithm='zn')
+        ref  = _ref_augmentations_z2(dga)
+        assert len(prod) == len(ref)
+
+    @pytest.mark.parametrize('name,dga', _AUG_Z2_CASES, ids=[c[0] for c in _AUG_Z2_CASES])
+    def test_z2_zn_path_set_matches_reference(self, name, dga):
+        # Z/2 augmentations via algorithm='zn' return dicts; convert to frozensets of gen keys with value 1.
+        prod = {frozenset(k for k, v in a.data.items() if isinstance(k, int) and v == 1)
+                for a in dga.augmentations(algorithm='zn')}
+        ref  = {frozenset(raw) for raw in _ref_augmentations_z2(dga)}
+        assert prod == ref
+
+
+# ---------------------------------------------------------------------------
+# Bulk parametrised tests: atlas knots ≤9 crossings and link grids ≤8 crossings
+# grading_mod ∈ {0, 1, 2}; invalid (rot, grading_mod) pairs are filtered out.
+# ---------------------------------------------------------------------------
+
+def _knot_cx_num(name: str) -> int:
+    s = name.lstrip('m')[1:]   # 'mK7_2' → '7_2', 'K10_139' → '10_139'
+    digits = ''
+    for ch in s:
+        if ch.isdigit():
+            digits += ch
+        else:
+            break
+    return int(digits) if digits else 999
+
+
+def _link_cx_num(name: str) -> int:
+    idx = name.index('L')
+    s = name[idx + 1:]
+    digits = ''
+    for ch in s:
+        if ch.isdigit():
+            digits += ch
+        else:
+            break
+    return int(digits) if digits else 999
+
+
+def _gm_ok(leg, gm: int) -> bool:
+    """Return True iff grading_mod=gm is compatible with this Leg's rot values."""
+    rots = leg.rot if isinstance(leg.rot, tuple) else (leg.rot,)
+    if gm == 0:
+        return all(r == 0 for r in rots)
+    return all((2 * r) % gm == 0 for r in rots)
+
+
+def _z3_grade0_count(leg, gm: int) -> int:
+    """Count the grade-0 (mod gm) generators; proxy for Z/3 brute-force cost."""
+    gr = leg.grading
+    r_raw = leg.rot
+    r = r_raw[0] if isinstance(r_raw, tuple) else r_raw
+    if gm == 0:
+        g_eff = [x % (2 * r) for x in gr] if isinstance(r, int) and r != 0 else gr[:]
+        return sum(1 for x in g_eff if x == 0)
+    return sum(1 for x in gr if x % gm == 0)
+
+
+# Thresholds for brute-force reference tests.
+# gm=1 treats every generator as grade-0; cap total generators at 14 to avoid
+# exponential blowup in the Z/2 reference (2^14 = 16k, typically <0.5s).
+# gm=0,2: grade-0 is a strict subset; all cases in scope are fast for Z/2.
+# Z/3 reference (3^n brute force): cap grade-0 count at 10 (3^10 = 59k).
+_MAX_GM1_TOTAL_GENS = 14
+_MAX_Z3_GRADE0 = 10
+
+
+def _z2_feasible(leg, gm: int) -> bool:
+    """Return True iff the Z/2 reference brute force is expected to be fast."""
+    if gm == 1:
+        return len(leg.grading) <= _MAX_GM1_TOTAL_GENS
+    return True
+
+
+_KNOT_AUG_CASES: list = []
+_KNOT_AUG_IDS:   list = []
+_Z3_KNOT_AUG_CASES: list = []
+_Z3_KNOT_AUG_IDS:   list = []
+for _kac_name, _kac_braids in sorted(ATLAS.items()):
+    if _knot_cx_num(_kac_name) > 9:
+        continue
+    for _kac_i, _kac_b in enumerate(_kac_braids):
+        _kac_leg  = Leg(_kac_b)
+        _kac_dga2 = _kac_leg.dga(GroundRing.Z2)
+        _kac_dga3 = _kac_leg.dga('Z3')
+        _kac_sfx  = '' if len(_kac_braids) == 1 else f'.{_kac_i}'
+        for _kac_gm in (0, 1, 2):
+            if not _gm_ok(_kac_leg, _kac_gm):
+                continue
+            if not _z2_feasible(_kac_leg, _kac_gm):
+                continue
+            _entry = (_kac_dga2, _kac_dga3, _kac_gm)
+            _id    = f'{_kac_name}{_kac_sfx}_gm{_kac_gm}'
+            _KNOT_AUG_CASES.append(_entry)
+            _KNOT_AUG_IDS.append(_id)
+            if _z3_grade0_count(_kac_leg, _kac_gm) <= _MAX_Z3_GRADE0:
+                _Z3_KNOT_AUG_CASES.append(_entry)
+                _Z3_KNOT_AUG_IDS.append(_id)
+
+_LINK_AUG_CASES: list = []
+_LINK_AUG_IDS:   list = []
+_Z3_LINK_AUG_CASES: list = []
+_Z3_LINK_AUG_IDS:   list = []
+for _lac_name in sorted(_LGA.keys()):
+    if _link_cx_num(_lac_name) > 8:
+        continue
+    for _lac_i, _lac_grid in enumerate(_LGA[_lac_name]):
+        _lac_leg  = Leg(_lac_grid)
+        _lac_dga2 = _lac_leg.dga(GroundRing.Z2)
+        _lac_dga3 = _lac_leg.dga('Z3')
+        for _lac_gm in (0, 1, 2):
+            if not _gm_ok(_lac_leg, _lac_gm):
+                continue
+            if not _z2_feasible(_lac_leg, _lac_gm):
+                continue
+            _entry = (_lac_dga2, _lac_dga3, _lac_gm)
+            _id    = f'{_lac_name}.{_lac_i}_gm{_lac_gm}'
+            _LINK_AUG_CASES.append(_entry)
+            _LINK_AUG_IDS.append(_id)
+            if _z3_grade0_count(_lac_leg, _lac_gm) <= _MAX_Z3_GRADE0:
+                _Z3_LINK_AUG_CASES.append(_entry)
+                _Z3_LINK_AUG_IDS.append(_id)
+
+
+class TestAugSearchLimit:
+    """Tests for the max_search guard in DGA.augmentations()."""
+
+    def test_z2_auto_raises_when_limit_exceeded(self):
+        # mK3_1 has 10 Z/2 augmentations (gm=0), so aQ after ac() is non-empty.
+        # max_search=1 forces a raise whenever any brute-force search is needed.
+        dga = Leg(ATLAS['mK3_1'][0]).dga(GroundRing.Z2)
+        with pytest.raises(AugSearchLimitError):
+            dga.augmentations(grading_mod=0, max_search=1)
+
+    def test_z2_auto_succeeds_with_larger_limit(self):
+        dga = Leg(ATLAS['mK3_1'][0]).dga(GroundRing.Z2)
+        augs = dga.augmentations(grading_mod=0, max_search=DEFAULT_AUG_SEARCH_LIMIT)
+        assert len(augs) == 10
+
+    def test_z2_auto_no_limit(self):
+        dga = Leg(ATLAS['mK3_1'][0]).dga(GroundRing.Z2)
+        augs = dga.augmentations(grading_mod=0, max_search=None)
+        assert len(augs) == 10
+
+    def test_zn_raises_when_limit_exceeded(self):
+        # mK3_1 has 30 Z/3 augmentations (gm=0); search space is 3^5 = 243 after presolve.
+        dga = Leg(ATLAS['mK3_1'][0]).dga('Z3')
+        with pytest.raises(AugSearchLimitError):
+            dga.augmentations(grading_mod=0, max_search=1)
+
+    def test_zn_succeeds_with_larger_limit(self):
+        dga = Leg(ATLAS['mK3_1'][0]).dga('Z3')
+        augs = dga.augmentations(grading_mod=0, max_search=DEFAULT_AUG_SEARCH_LIMIT)
+        assert len(augs) == 30
+
+    def test_inconsistent_dga_no_raise(self):
+        # K6_2 has 0 Z/3 augmentations; presolve detects inconsistency immediately,
+        # so no brute-force search runs and the limit is never reached.
+        dga = Leg(ATLAS['K6_2'][0]).dga('Z3')
+        augs = dga.augmentations(grading_mod=0, max_search=1)
+        assert augs == []
+
+
+class TestAugReferenceBulk:
+    """Agreement between new and old aug code for all atlas knots ≤9 and links ≤8 crossings,
+    across grading_mod ∈ {0, 1, 2}.
+
+    Z/3 reference comparison (brute-force O(3^n)) is restricted to cases with ≤ 10
+    grade-0 generators to keep the suite fast; larger cases are covered by Z/2 checks.
+    """
+
+    # --- knots ---
+
+    @pytest.mark.parametrize('dga2,dga3,gm', _KNOT_AUG_CASES, ids=_KNOT_AUG_IDS)
+    def test_knot_z2_auto_matches_reference(self, dga2, dga3, gm):
+        prod = dga2.augmentations(grading_mod=gm)
+        ref  = _ref_augmentations_z2(dga2, grading_mod=gm)
+        assert len(prod) == len(ref)
+        assert {frozenset(a.data) for a in prod} == {frozenset(r) for r in ref}
+
+    @pytest.mark.parametrize('dga2,dga3,gm', _KNOT_AUG_CASES, ids=_KNOT_AUG_IDS)
+    def test_knot_z2_zn_path_matches_reference(self, dga2, dga3, gm):
+        prod = dga2.augmentations(grading_mod=gm, algorithm='zn')
+        ref  = _ref_augmentations_z2(dga2, grading_mod=gm)
+        assert len(prod) == len(ref)
+        prod_set = {frozenset(k for k, v in a.data.items() if isinstance(k, int) and v == 1)
+                    for a in prod}
+        assert prod_set == {frozenset(r) for r in ref}
+
+    @pytest.mark.parametrize('dga2,dga3,gm', _Z3_KNOT_AUG_CASES, ids=_Z3_KNOT_AUG_IDS)
+    def test_knot_z3_matches_reference(self, dga2, dga3, gm):
+        prod = dga3.augmentations(grading_mod=gm)
+        ref  = _ref_augmentations_zn(dga3, grading_mod=gm)
+        assert len(prod) == len(ref)
+        assert {frozenset(a.data.items()) for a in prod} == {frozenset(d.items()) for d in ref}
+
+    # --- links ---
+
+    @pytest.mark.parametrize('dga2,dga3,gm', _LINK_AUG_CASES, ids=_LINK_AUG_IDS)
+    def test_link_z2_auto_matches_reference(self, dga2, dga3, gm):
+        prod = dga2.augmentations(grading_mod=gm)
+        ref  = _ref_augmentations_z2(dga2, grading_mod=gm)
+        assert len(prod) == len(ref)
+        assert {frozenset(a.data) for a in prod} == {frozenset(r) for r in ref}
+
+    @pytest.mark.parametrize('dga2,dga3,gm', _LINK_AUG_CASES, ids=_LINK_AUG_IDS)
+    def test_link_z2_zn_path_matches_reference(self, dga2, dga3, gm):
+        prod = dga2.augmentations(grading_mod=gm, algorithm='zn')
+        ref  = _ref_augmentations_z2(dga2, grading_mod=gm)
+        assert len(prod) == len(ref)
+        prod_set = {frozenset(k for k, v in a.data.items() if isinstance(k, int) and v == 1)
+                    for a in prod}
+        assert prod_set == {frozenset(r) for r in ref}
+
+    @pytest.mark.parametrize('dga2,dga3,gm', _Z3_LINK_AUG_CASES, ids=_Z3_LINK_AUG_IDS)
+    def test_link_z3_matches_reference(self, dga2, dga3, gm):
+        prod = dga3.augmentations(grading_mod=gm)
+        ref  = _ref_augmentations_zn(dga3, grading_mod=gm)
+        assert len(prod) == len(ref)
+        assert {frozenset(a.data.items()) for a in prod} == {frozenset(d.items()) for d in ref}

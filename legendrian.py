@@ -189,6 +189,40 @@ GroundRing.ZLAMBDA = GroundRing(0)
 
 DEFAULT_GROUND_RING: GroundRing = GroundRing.Z2
 
+# Maximum brute-force search-space size (post-presolve) before augmentations()
+# raises AugSearchLimitError.
+#
+# This bounds the number of augmentation CANDIDATES evaluated, not the number
+# of augmentations found.  For Z/2 (algorithm='auto') the count is 2^k where k
+# is the number of free generators after iterative presolve; for Z/n it is the
+# product of per-variable ranges over the free variables that survive linear
+# pre-reduction.
+#
+# Per-candidate cost differs by ring (~18 ns for Z/2 aug_q, ~1 µs for Z/n
+# eval_cond — and Z/3, Z/5, ... cost essentially the same per candidate since
+# the bottleneck is the number of generators/conditions, not the modulus value).
+# The default of 10**8 therefore corresponds to:
+#   Z/2  auto: ≈ 2 s    (2^27 free generators)
+#   Z/n  zn:   ≈ 2 min  (e.g. 3^17 ≈ 1.3×10^8 for Z/3)
+#
+# Raise the limit or pass max_search=None to DGA.augmentations() if you need
+# results for knots with larger search spaces.
+DEFAULT_AUG_SEARCH_LIMIT: int = 10**8
+
+
+class AugSearchLimitError(RuntimeError):
+    """Raised by DGA.augmentations() when the brute-force search space exceeds
+    the configured *max_search* limit after iterative linear pre-reduction.
+
+    The search-space size is the number of augmentation candidates the brute
+    force would evaluate: 2^k for Z/2 (k free generators) or the product of
+    per-variable ranges for Z/n.  It bounds candidate *evaluations*, not the
+    number of augmentations found nor wall-clock time directly.
+
+    The exception message states the computed size and the limit.
+    Pass ``max_search=None`` to DGA.augmentations() to disable the check.
+    """
+
 
 # ============================================================
 # Section 2: Private algorithmic subroutines
@@ -264,6 +298,265 @@ def _rank_zn(mat, n) -> int:
         return 0
     _, pivots = _rref_zn(mat, n)
     return len(pivots)
+
+
+def _linear_presolve_zn(conditions, all_vars, n):
+    """
+    Gaussian elimination pre-reduction for Z/p (p prime) augmentation search.
+
+    Extracts purely linear conditions — those where every term is a constant
+    ``((), 'int')``, a single generator ``((gi,), 'int')``, or a bare lambda
+    ``((), ('lambda', c))`` — and row-reduces the resulting augmented system
+    [A | b] over Z/p.
+
+    Returns None if the linear subsystem is inconsistent (certifying no
+    augmentations exist).
+
+    Otherwise returns (pivot_map, free_keys):
+      pivot_map  dict {var_key: (const, [(neg_coeff, free_key), ...])} giving
+                 x_pivot ≡ const + Σ neg_coeff·x_free  (mod p)
+      free_keys  list of variable keys not determined by the linear subsystem
+    """
+    num_vars = len(all_vars)
+    var_idx = {v: i for i, v in enumerate(all_vars)}
+
+    def _term_type(word, kind):
+        if len(word) == 0 and kind == 'int':
+            return 'const'
+        if len(word) == 1 and kind == 'int':
+            return 'gen'
+        if len(word) == 0 and isinstance(kind, tuple) and kind[0] == 'lambda':
+            return 'lambda'
+        return None
+
+    rows = []
+    for cond in conditions:
+        if not cond:
+            continue
+        row = [0] * (num_vars + 1)
+        linear = True
+        for word, kind, coeff in cond:
+            t = _term_type(word, kind)
+            if t is None:
+                linear = False
+                break
+            if t == 'const':
+                row[num_vars] = (row[num_vars] - coeff) % n
+            elif t == 'gen':
+                col = var_idx.get(word[0])
+                if col is not None:
+                    row[col] = (row[col] + coeff) % n
+            else:  # bare lambda
+                col = var_idx.get(('lambda', kind[1]))
+                if col is not None:
+                    row[col] = (row[col] + coeff) % n
+        if linear and any(row):
+            rows.append(row)
+
+    if not rows:
+        return {}, list(all_vars)
+
+    rref, pivot_cols = _rref_zn(rows, n)
+
+    if num_vars in pivot_cols:
+        return None  # inconsistent: a row reduces to 0 = nonzero
+
+    pivot_set = set(pivot_cols)
+    free_col_indices = [i for i in range(num_vars) if i not in pivot_set]
+    free_keys = [all_vars[i] for i in free_col_indices]
+
+    pivot_map = {}
+    for row_idx, col in enumerate(pivot_cols):
+        piv_key = all_vars[col]
+        const = rref[row_idx][num_vars]
+        coeff_list = [
+            ((-rref[row_idx][fc]) % n, all_vars[fc])
+            for fc in free_col_indices
+            if rref[row_idx][fc] != 0
+        ]
+        pivot_map[piv_key] = (const, coeff_list)
+
+    return pivot_map, free_keys
+
+
+def _substitute_conds_zn(conditions, fixed, n):
+    """Substitute fixed variable values into Z/n polynomial conditions.
+
+    fixed maps variable keys (int generator index or ('lambda', c)) to values.
+    Returns simplified conditions; zero-coefficient terms are dropped.
+    Conditions that become empty (0 = 0) are kept as [] — harmless for
+    _linear_presolve_zn.  Conditions that reduce to a nonzero constant are
+    kept as [( (), 'int', c )] so that _linear_presolve_zn detects inconsistency.
+    """
+    result = []
+    for cond in conditions:
+        merged = {}
+        for word, kind, coeff in cond:
+            new_coeff = coeff
+            new_word = []
+            for g in word:
+                if g in fixed:
+                    new_coeff = (new_coeff * fixed[g]) % n
+                    if new_coeff == 0:
+                        break
+                else:
+                    new_word.append(g)
+            if new_coeff == 0:
+                continue
+            if isinstance(kind, tuple):
+                lam_key = ('lambda', kind[1])
+                if lam_key in fixed:
+                    lam_val = fixed[lam_key]
+                    if lam_val == 0:
+                        continue
+                    factor = lam_val if kind[0] == 'lambda' else pow(lam_val, -1, n)
+                    new_coeff = (new_coeff * factor) % n
+                    if new_coeff == 0:
+                        continue
+                    new_kind = 'int'
+                else:
+                    new_kind = kind
+            else:
+                new_kind = kind
+            key = (tuple(new_word), new_kind)
+            merged[key] = (merged.get(key, 0) + new_coeff) % n
+        result.append([(w, k, c) for (w, k), c in merged.items() if c != 0])
+    return result
+
+
+def _iterative_presolve_zn(conditions, all_vars, n):
+    """Iterative linear pre-reduction for Z/p (p prime) augmentation search.
+
+    After each call to _linear_presolve_zn, any variable that is now fully
+    determined (pivot with no free-variable dependencies) is substituted back
+    into all conditions — including nonlinear ones.  Partially-specialized
+    nonlinear terms can then collapse into new linear constraints, which the
+    next round picks up.  Repeats until no new variables are pinned.
+
+    Returns (pivot_map, free_keys) or None if the system is inconsistent.
+    The pivot_map combines all rounds: fully-determined entries have an empty
+    coeff_list; partially-determined entries express the variable as a linear
+    combination of the final free_keys.
+    """
+    fixed: dict = {}
+    current_conds = [list(c) for c in conditions]
+    remaining_vars = list(all_vars)
+
+    while remaining_vars:
+        result = _linear_presolve_zn(current_conds, remaining_vars, n)
+        if result is None:
+            return None
+        pivot_map, free_keys = result
+
+        new_fixed = {var: const
+                     for var, (const, coeff_list) in pivot_map.items()
+                     if not coeff_list}
+
+        if not new_fixed:
+            # For Z/2: propagate "1 + x₁·x₂·…·xₖ = 0 mod 2" → all xᵢ = 1.
+            # Conditions where every generator is in free_keys (not yet determined
+            # by the linear system) are the only safe targets.
+            if n == 2:
+                free_set = set(free_keys)
+                for cond in current_conds:
+                    if len(cond) != 2:
+                        continue
+                    has_unit_const = any(
+                        w == () and k == 'int' and c % 2 == 1
+                        for w, k, c in cond
+                    )
+                    if not has_unit_const:
+                        continue
+                    prod_terms = [(w, k, c) for w, k, c in cond
+                                  if not (w == () and k == 'int')]
+                    if len(prod_terms) == 1:
+                        w, k, c = prod_terms[0]
+                        if k == 'int' and c % 2 == 1 and all(g in free_set for g in w):
+                            for g in w:
+                                new_fixed[g] = 1
+
+        if not new_fixed:
+            # Truly converged: no new assignments from linear or product passes.
+            final_pivot_map = {var: (val, []) for var, val in fixed.items()}
+            final_pivot_map.update(pivot_map)
+            return final_pivot_map, free_keys
+
+        fixed.update(new_fixed)
+        remaining_vars = [v for v in remaining_vars if v not in fixed]
+        current_conds = _substitute_conds_zn(current_conds, new_fixed, n)
+
+    return {var: (val, []) for var, val in fixed.items()}, []
+
+
+def _null_space_f2(m):
+    """Null space (kernel basis) of an F_2 matrix m (list of row lists)."""
+    if not m or not m[0]:
+        return []
+    c = len(m[0])
+    rref, pivot_cols = _rref_f2(m)
+    pivot_set = set(pivot_cols)
+    free_cols = [j for j in range(c) if j not in pivot_set]
+    basis = []
+    for fc in free_cols:
+        vec = [0] * c
+        vec[fc] = 1
+        for pi, pc in enumerate(pivot_cols):
+            if pi < len(rref):
+                vec[pc] = rref[pi][fc] % 2
+        basis.append(vec)
+    return basis
+
+
+def _quotient_basis_f2(ker_vecs, im_vecs, sz):
+    """Basis for ker/im over F_2 (both subspaces of F_2^sz, im ⊆ ker)."""
+    if not ker_vecs:
+        return []
+    pivots: dict = {}
+    for v in im_vecs:
+        reduced = list(v)
+        for pc in sorted(pivots):
+            if reduced[pc]:
+                reduced = [reduced[j] ^ pivots[pc][j] for j in range(sz)]
+        pc = next((j for j, x in enumerate(reduced) if x), None)
+        if pc is not None:
+            pivots[pc] = reduced
+    result_vecs = []
+    for v in ker_vecs:
+        reduced = list(v)
+        for pc in sorted(pivots):
+            if reduced[pc]:
+                reduced = [reduced[j] ^ pivots[pc][j] for j in range(sz)]
+        pc = next((j for j, x in enumerate(reduced) if x), None)
+        if pc is not None:
+            result_vecs.append(v)
+            pivots[pc] = reduced
+    return result_vecs
+
+
+def _lin_diff_mat_f2(domain, rng, ld_out):
+    """F_2 linearized-differential matrix: domain → rng.
+
+    ld_out maps each generator index to the set of generators in its support.
+    """
+    return [[1 if rg in ld_out.get(dg, frozenset()) else 0
+             for dg in domain] for rg in rng]
+
+
+def _lin_diff_mat_zp(domain, rng, zn_d, augm_dict, p):
+    """Z/p linearized-differential matrix: domain → rng."""
+    rng_idx = {g: i for i, g in enumerate(rng)}
+    mat = [[0] * len(domain) for _ in range(len(rng))]
+    for col, gen_d in enumerate(domain):
+        for (word, kind), coeff in zn_d[gen_d - 1].items():
+            lam_factor = augm_dict.get(kind, 1) if isinstance(kind, tuple) else 1
+            for pos, a in enumerate(word):
+                if a in rng_idx:
+                    prod = (coeff * lam_factor) % p
+                    for li, b_gen in enumerate(word):
+                        if li != pos:
+                            prod = (prod * augm_dict.get(b_gen, 0)) % p
+                    mat[rng_idx[a]][col] = (mat[rng_idx[a]][col] + prod) % p
+    return mat
 
 
 # ============================================================
@@ -354,10 +647,10 @@ class Leg:
         elif _is_tangle:
             Leg._validate_tangle(input)
             _braid, _ncusps = Leg._tangle_to_braid(input)
-            self.tangle: List[tuple] = list(input)
-            self.braid: List[int] = _braid
-            self.num_cusps: int = _ncusps
-            self.name: str = name if name is not None else repr(self.tangle)
+            self.tangle = list(input)
+            self.braid = _braid
+            self.num_cusps = _ncusps
+            self.name = name if name is not None else repr(self.tangle)
         elif isinstance(input, list):
             self.braid = list(input)
             self.name = name if name is not None else repr(self.braid)
@@ -709,29 +1002,7 @@ class Leg:
 
     @cached_property
     def num_components(self) -> int:
-        b = self.braid
-        strand_num = 2 * self.num_cusps
-        parent = list(range(strand_num + 1))
-
-        def find(x: int) -> int:
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-
-        def union(x: int, y: int) -> None:
-            px, py = find(x), find(y)
-            if px != py:
-                parent[px] = py
-
-        for i in range(1, strand_num, 2):
-            union(i, i + 1)
-        at_pos = list(range(1, strand_num + 1))
-        for gen in b:
-            at_pos[gen - 1], at_pos[gen] = at_pos[gen], at_pos[gen - 1]
-        for j in range(0, strand_num, 2):
-            union(at_pos[j], at_pos[j + 1])
-        return len({find(i) for i in range(1, strand_num + 1)})
+        return len(set(self._comp_and_perm[0]))
 
     @cached_property
     def _comp_and_perm(self) -> Tuple[List[int], List[int]]:
@@ -1309,7 +1580,6 @@ class Leg:
                 )
             segments = self._trace_tangle()
             all_x = [pt[0] for seg in segments for pt in seg]
-            all_y = [pt[1] for seg in segments for pt in seg]
             fig, ax = plt.subplots(figsize=(max(4, max(all_x) * 0.5), 3))
             t = np.linspace(0, 1, 50)
             for k, seg in enumerate(segments):
@@ -1751,10 +2021,12 @@ class DGA:
         self,
         grading_mod: int = 0,
         lambda_values: Optional[Dict[int, int]] = None,
+        algorithm: str = 'auto',
+        max_search: Optional[int] = DEFAULT_AUG_SEARCH_LIMIT,
     ) -> List['Augmentation']:
         """
         All augmentations of this DGA over self.ring.
-        Cached per (grading_mod, lambda_values).
+        Cached per (grading_mod, lambda_values, algorithm).
 
         grading_mod: 0 = Z-graded, 1 = ungraded, n >= 2 = Z/n-graded.
         Requires grading_mod | 2*rot_c for every component (same condition as rulings).
@@ -1766,7 +2038,24 @@ class DGA:
         - Link default: search over all units in (Z/n)^x for each component.
         Override by passing e.g. lambda_values={0: 1} to fix lambda_0 = 1.
         Z/2 ignores lambda_values (only one unit: 1 = -1 mod 2).
+
+        algorithm: controls the search strategy.
+        - 'auto' (default): Z/2 uses constraint propagation (ac/aug_q); prime Z/p uses
+          linear pre-reduction + brute force; composite Z/n uses pure brute force.
+        - 'zn': forces the Z/n linear pre-reduction path for all rings, including Z/2
+          (useful for benchmarking the two Z/2 strategies against each other).
+
+        max_search: upper bound on the brute-force search-space size (number of
+        augmentation candidates to evaluate) after iterative linear pre-reduction.
+        For Z/2 this is 2^k (k free generators); for Z/n it is the product of
+        per-variable ranges over the free variables.  The cost per candidate is
+        roughly 18 ns (Z/2) or ~1 µs (Z/n for any prime n).  If the residual
+        space exceeds max_search, AugSearchLimitError is raised before any
+        brute-force work is done.  Defaults to DEFAULT_AUG_SEARCH_LIMIT (10**8).
+        Pass max_search=None to disable the check entirely.
         """
+        if algorithm not in ('auto', 'zn'):
+            raise ValueError(f"algorithm must be 'auto' or 'zn', got {algorithm!r}")
         if self.ring == GroundRing.ZLAMBDA:
             raise NotImplementedError(
                 'Augmentations are not computed directly over Z[λ]. '
@@ -1796,12 +2085,11 @@ class DGA:
         else:
             lv = None  # Z/2: no lambda tracking needed
         lv_key = frozenset(lv.items()) if lv is not None else None
-        cache_key = (grading_mod, lv_key)
+        cache_key = (grading_mod, lv_key, algorithm)
         if cache_key not in self._augmentations_cache:
             gr = self.leg.grading
             r = self.leg.rot
             d = self.differential
-            modulus = self.ring.modulus
 
             def rmv(dd, z):
                 z_set = set(z)
@@ -1825,51 +2113,6 @@ class DGA:
                         seen.add(key)
                         result.append(poly)
                 return result
-
-            def ac(dd, grading_mod):
-                a1_local: List[int] = []
-                g = gr[:]
-                if grading_mod == 0 and isinstance(r, int) and r != 0:
-                    g = [x % (2 * r) for x in g]
-
-                def is_active(x):
-                    return x == 0 if grading_mod == 0 else x % grading_mod == 0
-
-                def is_grade_one(x):
-                    if grading_mod == 0: return x == 1
-                    if grading_mod == 1: return True
-                    return x % grading_mod == 1
-
-                aQ_l = [i + 1 for i, x in enumerate(g) if is_active(x)]
-                a0_l = [i + 1 for i in range(len(g)) if i + 1 not in set(aQ_l)]
-                grade1_idx = [i for i, x in enumerate(g) if is_grade_one(x)]
-                work = trim(rmv([dd[i] for i in grade1_idx], a0_l))
-
-                def is_impossible(w): return any(poly == [[]] for poly in w)
-                def get_c0(w): return sorted({poly[0][0] for poly in w if len(poly) == 1 and len(poly[0]) == 1})
-                def get_c1(w):
-                    res = []
-                    for poly in w:
-                        if len(poly) == 2 and [] in poly:
-                            others = [m for m in poly if m]
-                            if len(others) == 1:
-                                res.extend(others[0])
-                    return sorted(set(res))
-
-                if is_impossible(work):
-                    return None, None, None, None
-                c0, c1 = get_c0(work), get_c1(work)
-                while c0 or c1:
-                    if set(c0) & set(c1):
-                        return None, None, None, None
-                    work = trim(sub(rmv(work, c0), c1))
-                    aQ_l = [x for x in aQ_l if x not in c0 and x not in c1]
-                    a1_local = sorted(set(a1_local) | set(c1))
-                    a0_l = sorted(set(a0_l) | set(c0))
-                    if is_impossible(work):
-                        return None, None, None, None
-                    c0, c1 = get_c0(work), get_c1(work)
-                return aQ_l, a1_local, a0_l, work
 
             def aug_q(dd, s):
                 s_set = set(s)
@@ -1896,10 +2139,13 @@ class DGA:
                 grade0_set = set(grade0_gens)
 
                 units = [v for v in range(1, n) if _gcd(v, n) == 1]
-                lambda_ranges = [
-                    [lv_inner[c]] if (lv_inner is not None and c in lv_inner) else units
-                    for c in range(num_comp)
-                ]
+                lambda_keys = [('lambda', c) for c in range(num_comp)]
+                var_ranges: Dict = {g: list(range(n)) for g in grade0_gens}
+                for c in range(num_comp):
+                    lk = ('lambda', c)
+                    var_ranges[lk] = [lv_inner[c]] if (lv_inner is not None and c in lv_inner) else units
+                all_vars = grade0_gens + lambda_keys
+                var_is_lambda = set(lambda_keys)
 
                 # Extract conditions from grade-1 differentials.
                 # Lambda_c terms have empty word (always pass the grade-0 filter).
@@ -1923,32 +2169,138 @@ class DGA:
                         total = (total + term) % n
                     return total
 
+                # Linear pre-reduction for prime n.
+                # Include forced-lambda constraints so the solver can detect
+                # conflicts between lambda_values and the differential equations.
+                if _is_prime(n):
+                    presolve_conds = list(conditions)
+                    if lv_inner is not None:
+                        for c, v in lv_inner.items():
+                            presolve_conds.append([
+                                ((), ('lambda', c), 1),
+                                ((), 'int', (n - v) % n),
+                            ])
+                    presolve = _iterative_presolve_zn(presolve_conds, all_vars, n)
+                    if presolve is None:
+                        return []
+                    pivot_map, free_keys = presolve
+                else:
+                    pivot_map, free_keys = {}, all_vars
+
+                search_size = 1
+                for v in free_keys:
+                    search_size *= len(var_ranges[v])
+                if max_search is not None and search_size > max_search:
+                    raise AugSearchLimitError(
+                        f"Z/{n} augmentation search space after linear pre-reduction "
+                        f"is {search_size:,}, which exceeds "
+                        f"max_search={max_search:,}. Pass max_search=None to disable."
+                    )
+
                 result = []
-                for gen_vals in product(range(n), repeat=len(grade0_gens)):
-                    base = dict(zip(grade0_gens, gen_vals))
-                    for lam_vals in product(*lambda_ranges):
-                        augm_dict = dict(base)
-                        for c, v in enumerate(lam_vals):
-                            augm_dict[('lambda', c)] = v
-                        if all(eval_cond(cond, augm_dict) == 0 for cond in conditions):
-                            result.append(dict(augm_dict))
+                for free_vals in product(*[var_ranges[v] for v in free_keys]):
+                    assignment: Dict = dict(zip(free_keys, free_vals))
+                    for piv_key, (const, coeff_list) in pivot_map.items():
+                        val = const
+                        for neg_coeff, fk in coeff_list:
+                            val = (val + neg_coeff * assignment[fk]) % n
+                        assignment[piv_key] = val
+                    # Pivot lambda values must be units (nonzero).
+                    if any(assignment[lk] == 0 for lk in var_is_lambda if lk in pivot_map):
+                        continue
+                    if all(eval_cond(cond, assignment) == 0 for cond in conditions):
+                        result.append(dict(assignment))
                 return result
 
-            if modulus == 2:
-                aQ, a1, a0, d_red = ac(d, grading_mod)
-                if aQ is None:
+            if modulus == 2 and algorithm == 'auto':
+                # Iterative linear presolve over Z/2 before unit-propagation.
+                _gr_eff = gr[:]
+                if grading_mod == 0 and isinstance(r, int) and r != 0:
+                    _gr_eff = [x % (2 * r) for x in _gr_eff]
+
+                def _is_g0_z2(x): return x == 0 if grading_mod == 0 else x % grading_mod == 0
+                def _is_g1_z2(x):
+                    if grading_mod == 0: return x == 1
+                    if grading_mod == 1: return True
+                    return x % grading_mod == 1
+
+                _g0_z2 = [i + 1 for i, x in enumerate(_gr_eff) if _is_g0_z2(x)]
+                _g0s_z2 = set(_g0_z2)
+                _ps_conds = []
+                for _i, _x in enumerate(_gr_eff):
+                    if not _is_g1_z2(_x):
+                        continue
+                    _cnt = Counter(tuple(sorted(_m)) for _m in d[_i])
+                    _ps_conds.append([
+                        (_w, 'int', 1) for _w, _v in _cnt.items()
+                        if _v % 2 == 1 and all(_g in _g0s_z2 for _g in _w)
+                    ])
+                _ps = _iterative_presolve_zn(_ps_conds, _g0_z2, 2)
+                if _ps is None:
                     raw = []
-                elif not aQ and not a1:
-                    raw = [[]]
                 else:
+                    _pm, _free = _ps
+                    _pre_a0 = frozenset(
+                        _g for _g, (_v, _deps) in _pm.items()
+                        if isinstance(_g, int) and not _deps and _v == 0
+                    )
+                    _pre_a1 = frozenset(
+                        _g for _g, (_v, _deps) in _pm.items()
+                        if isinstance(_g, int) and not _deps and _v == 1
+                    )
+                    _pivot_dep = [
+                        (_g, _v, _deps) for _g, (_v, _deps) in _pm.items()
+                        if isinstance(_g, int) and _deps
+                    ]
+                    _free_int = [_g for _g in _free if isinstance(_g, int)]
+                    # Build aug_q conditions: grade-1 differentials with forced values
+                    # substituted in.  Filter monomials to grade-0 candidates only
+                    # (non-grade-0 generators are always 0 in any augmentation, so
+                    # monomials involving them can be dropped rather than carried
+                    # through the inner loop as dead weight).
+                    _grade1_i = [_i for _i, _x in enumerate(_gr_eff) if _is_g1_z2(_x)]
+                    _cand_set = _g0s_z2 - frozenset(_pre_a0)
+                    _pre_a1_set = frozenset(_pre_a1)
+                    _d_free = []
+                    for _i in _grade1_i:
+                        _p = [[_x for _x in _m if _x not in _pre_a1_set]
+                              for _m in d[_i] if all(_gx in _cand_set for _gx in _m)]
+                        _cnt2 = Counter(tuple(sorted(_m)) for _m in _p)
+                        _p_red = [list(_k) for _k, _v in _cnt2.items() if _v % 2 == 1]
+                        if _p_red:
+                            _d_free.append(_p_red)
+                    search_size = 1 << len(_free_int)
+                    if max_search is not None and search_size > max_search:
+                        raise AugSearchLimitError(
+                            f"Z/2 augmentation search space after constraint propagation "
+                            f"is 2^{len(_free_int)} = {search_size:,}, which exceeds "
+                            f"max_search={max_search:,}. Pass max_search=None to disable."
+                        )
                     raw = []
-                    for sz in range(len(aQ) + 1):
-                        for subset in combinations(aQ, sz):
-                            s = sorted(a1 + list(subset))
-                            if aug_q(d_red, s):
-                                raw.append(s)
+                    for sz in range(len(_free_int) + 1):
+                        for subset in combinations(_free_int, sz):
+                            subset_set = set(subset)
+                            extra = [
+                                _g for _g, _cv, _deps in _pivot_dep
+                                if ((
+                                    _cv + sum(
+                                        _nc * (1 if _fk in subset_set else 0)
+                                        for _nc, _fk in _deps if isinstance(_fk, int)
+                                    )
+                                ) % 2) == 1
+                            ]
+                            s = sorted(list(subset) + extra)
+                            if aug_q(_d_free, s):
+                                raw.append(sorted(list(_pre_a1) + s))
             else:
-                raw = aug_zn(d, grading_mod, modulus, num_comp, lv)
+                d_zn = (
+                    [{(k, 'int'): 1
+                      for k, v in Counter(tuple(m) for m in poly).items()
+                      if v % 2 == 1}
+                     for poly in d]
+                    if modulus == 2 else d
+                )
+                raw = aug_zn(d_zn, grading_mod, modulus, num_comp, lv)
             self._augmentations_cache[cache_key] = [
                 Augmentation(a, self, grading_mod) for a in raw
             ]
@@ -1992,10 +2344,8 @@ class DGA:
 
     def _diff_matrix_f2(self, which: int, ld: List) -> List[List[int]]:
         """F_2 matrix of the linearized differential ld mapping _gens_spaces[which-1] → _gens_spaces[which]."""
-        domain = self._gens_spaces[which - 1]
-        rng = self._gens_spaces[which]
-        flat = {i + 1: [x for m in poly for x in m] for i, poly in enumerate(ld)}
-        return [[1 if rg in flat.get(dg, []) else 0 for dg in domain] for rg in rng]
+        ld_out = {i + 1: frozenset(x for m in poly for x in m) for i, poly in enumerate(ld)}
+        return _lin_diff_mat_f2(self._gens_spaces[which - 1], self._gens_spaces[which], ld_out)
 
     def _dim_homology_z2(self, place: int, ld: List) -> int:
         """Dimension of Z/2 linearized homology at grading position place (1-indexed in _gens_spaces)."""
@@ -2041,21 +2391,7 @@ class DGA:
             return ncols - rank_zn(mat)
 
         def diff_matrix_zn(which):
-            domain = gs[which - 1]
-            rng = gs[which]
-            rng_idx = {g: i for i, g in enumerate(rng)}
-            mat = [[0] * len(domain) for _ in range(len(rng))]
-            for col, gen_d in enumerate(domain):
-                for (word, kind), coeff in zn_d[gen_d - 1].items():
-                    lam_factor = augm_dict.get(kind, 1) if isinstance(kind, tuple) else 1
-                    for j, a in enumerate(word):
-                        if a in rng_idx:
-                            prod = (coeff * lam_factor) % n
-                            for li, b_gen in enumerate(word):
-                                if li != j:
-                                    prod = (prod * augm_dict.get(b_gen, 0)) % n
-                            mat[rng_idx[a]][col] = (mat[rng_idx[a]][col] + prod) % n
-            return mat
+            return _lin_diff_mat_zp(gs[which - 1], gs[which], zn_d, augm_dict, n)
 
         num = len(gs)
         if num == 1:
@@ -2093,10 +2429,17 @@ class DGA:
             gs = self._gens_spaces
             max_g = max(gr)
             result: Dict[int, int] = {}
-            for k in range(1, len(gs) + 1):
-                dim = self.dim_homology(k, augm)
-                if dim:
-                    result[max_g - k + 1] = dim
+            if self.ring == GroundRing.Z2:
+                ld = self.lin_diff(augm)
+                for k in range(1, len(gs) + 1):
+                    dim = self._dim_homology_z2(k, ld)
+                    if dim:
+                        result[max_g - k + 1] = dim
+            else:
+                for k in range(1, len(gs) + 1):
+                    dim = self.dim_homology(k, augm)
+                    if dim:
+                        result[max_g - k + 1] = dim
             return result
 
         n = grading_mod
@@ -2108,19 +2451,12 @@ class DGA:
 
         if self.ring == GroundRing.Z2:
             ld = self.lin_diff(augm)
-            ld_out = {i + 1: set(x for m in poly for x in m)
+            ld_out = {i + 1: frozenset(x for m in poly for x in m)
                       for i, poly in enumerate(ld)}
-
-            def diff_mat_f2(gfrom: int, gto: int) -> List[List[int]]:
-                domain = spaces[gfrom % n]
-                rng = spaces[gto % n]
-                return [[1 if rg in ld_out.get(dg, set()) else 0
-                         for dg in domain] for rg in rng]
-
             result = {}
             for j in list(spaces):
-                mat_out = diff_mat_f2(j, (j - 1) % n)
-                mat_in  = diff_mat_f2((j + 1) % n, j)
+                mat_out = _lin_diff_mat_f2(spaces[j % n], spaces[(j - 1) % n], ld_out)
+                mat_in  = _lin_diff_mat_f2(spaces[(j + 1) % n], spaces[j % n], ld_out)
                 dim = (len(spaces[j]) - _rank_f2(mat_out) - _rank_f2(mat_in))
                 if dim:
                     result[j] = dim
@@ -2130,28 +2466,10 @@ class DGA:
             zn_d = self.differential
             augm_dict = augm.data
             p = self.ring.modulus
-
-            def diff_mat_zp(gfrom: int, gto: int) -> List[List[int]]:
-                domain = spaces[gfrom % n]
-                rng = spaces[gto % n]
-                rng_idx = {g: i for i, g in enumerate(rng)}
-                mat = [[0] * len(domain) for _ in range(len(rng))]
-                for col, gen_d in enumerate(domain):
-                    for (word, kind), coeff in zn_d[gen_d - 1].items():
-                        lam_factor = augm_dict.get(kind, 1) if isinstance(kind, tuple) else 1
-                        for pos, a in enumerate(word):
-                            if a in rng_idx:
-                                prod = (coeff * lam_factor) % p
-                                for li, b_gen in enumerate(word):
-                                    if li != pos:
-                                        prod = (prod * augm_dict.get(b_gen, 0)) % p
-                                mat[rng_idx[a]][col] = (mat[rng_idx[a]][col] + prod) % p
-                return mat
-
             result = {}
             for j in list(spaces):
-                mat_out = diff_mat_zp(j, (j - 1) % n)
-                mat_in  = diff_mat_zp((j + 1) % n, j)
+                mat_out = _lin_diff_mat_zp(spaces[j % n], spaces[(j - 1) % n], zn_d, augm_dict, p)
+                mat_in  = _lin_diff_mat_zp(spaces[(j + 1) % n], spaces[j % n], zn_d, augm_dict, p)
                 dim = (len(spaces[j]) - _rank_zn(mat_out, p) - _rank_zn(mat_in, p))
                 if dim:
                     result[j] = dim
@@ -2356,48 +2674,6 @@ class Augmentation:
                 'cohomology_basis is only implemented over Z/2'
             )
 
-        def null_space_f2(m):
-            if not m or not m[0]:
-                return []
-            c = len(m[0])
-            rref, pivot_cols = _rref_f2(m)
-            pivot_set = set(pivot_cols)
-            free_cols = [j for j in range(c) if j not in pivot_set]
-            basis = []
-            for fc in free_cols:
-                vec = [0] * c
-                vec[fc] = 1
-                for pi, pc in enumerate(pivot_cols):
-                    if pi < len(rref):
-                        vec[pc] = rref[pi][fc] % 2
-                basis.append(vec)
-            return basis
-
-        def quotient_basis_f2(ker_vecs, im_vecs, sz):
-            """Return basis for ker/im (both subspaces of F_2^sz, im ⊆ ker)."""
-            if not ker_vecs:
-                return []
-            pivots: dict = {}
-            for v in im_vecs:
-                reduced = list(v)
-                for pc in sorted(pivots):
-                    if reduced[pc]:
-                        reduced = [reduced[j] ^ pivots[pc][j] for j in range(sz)]
-                pc = next((j for j, x in enumerate(reduced) if x), None)
-                if pc is not None:
-                    pivots[pc] = reduced
-            result_vecs = []
-            for v in ker_vecs:
-                reduced = list(v)
-                for pc in sorted(pivots):
-                    if reduced[pc]:
-                        reduced = [reduced[j] ^ pivots[pc][j] for j in range(sz)]
-                pc = next((j for j, x in enumerate(reduced) if x), None)
-                if pc is not None:
-                    result_vecs.append(v)
-                    pivots[pc] = reduced
-            return result_vecs
-
         ld = self.dga.lin_diff(self)
         gs = self.dga._gens_spaces
         n_spaces = len(gs)
@@ -2414,7 +2690,7 @@ class Augmentation:
             else:
                 mat_k = self.dga._diff_matrix_f2(k, ld)
                 if mat_k and mat_k[0]:
-                    ker_basis = null_space_f2(mat_k)
+                    ker_basis = _null_space_f2(mat_k)
                 else:
                     ker_basis = [[1 if i == j else 0 for j in range(len(space))]
                                  for i in range(len(space))]
@@ -2430,7 +2706,7 @@ class Augmentation:
                 else:
                     im_vecs = []
             # Homology = ker / im
-            hom_vecs = quotient_basis_f2(ker_basis, im_vecs, len(space))
+            hom_vecs = _quotient_basis_f2(ker_basis, im_vecs, len(space))
             cohom = [[space[i] for i, v in enumerate(vec) if v] for vec in hom_vecs]
             result.append([c for c in cohom if c])
         return result
