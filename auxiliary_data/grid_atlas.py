@@ -420,11 +420,8 @@ def minimize_generators(xp, op):
         for v in range(n):
             xhv = tuple((x + v) % n for x in xh)
             ohv = tuple((o + v) % n for o in oh)
-            try:
-                leg = Leg((list(xhv), list(ohv)))
-                ng = len(leg.braid) + leg.num_cusps
-            except Exception:
-                continue
+            leg = Leg((list(xhv), list(ohv)))
+            ng = len(leg.braid) + leg.num_cusps
             if ng < best_ng:
                 best_ng, best_xp, best_op = ng, xhv, ohv
 

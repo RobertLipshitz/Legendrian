@@ -112,7 +112,7 @@ import re
 from collections import Counter
 from functools import cached_property
 from itertools import combinations, product
-from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, ClassVar, Dict, Iterable, List, Literal, Optional, Tuple, Union, cast, overload
 
 
 # ============================================================
@@ -176,11 +176,11 @@ class GroundRing:
             return cls.Z2
         if s.lower() in ('zlambda', 'z[lambda]', 'zlam'):
             return cls.ZLAMBDA
-        m = re.match(r'[Zz](\d+)$', s)
+        m = re.match(r'[ZzFf](\d+)$', s)
         if m:
             return cls(int(m.group(1)))
         raise ValueError(
-            f'Unknown ground ring {s!r}. Use "Z2", "Zlambda", "Z3", etc.'
+            f'Unknown ground ring {s!r}. Use "Z2", "Zlambda", "Z3", "F3", etc.'
         )
 
 
@@ -507,6 +507,45 @@ def _null_space_f2(m):
     return basis
 
 
+def _dual_cocycle_basis_f2(cocycle_ker, chain_cycle_sets, n):
+    """Over F_2: cochain-cocycle reps in Z/2^n, Kronecker-dual to chain-cycle reps.
+
+    cocycle_ker: basis for ker(d1^T) as a list of 0/1 row-vectors of length n.
+    chain_cycle_sets: list of frozensets of 0-indexed positions (chain-cycle supports).
+
+    Returns one dual cochain-cocycle vector per chain-cycle set, such that
+    <dual_j, chain_k> = delta_{jk} over F_2.
+    """
+    m = len(chain_cycle_sets)
+    r = len(cocycle_ker)
+    if m == 0:
+        return []
+    # Kronecker pairing matrix K[i][j] = dot(cocycle_ker[i], chain_cycle_sets[j]) mod 2
+    K = [[sum(cocycle_ker[i][p] for p in chain_cycle_sets[j]) % 2
+          for j in range(m)]
+         for i in range(r)]
+    # Augment [K | I_r], row-reduce K portion to identity to extract dual vectors.
+    aug = [list(K[i]) + [1 if i == ii else 0 for ii in range(r)] for i in range(r)]
+    pivot_rows: List[tuple] = []
+    pivot_set: set = set()
+    for col in range(m):
+        pivot = next((row for row in range(r)
+                      if row not in pivot_set and aug[row][col] == 1), None)
+        if pivot is None:
+            raise ValueError(f'Kronecker pairing degenerate at column {col}')
+        pivot_rows.append((pivot, col))
+        pivot_set.add(pivot)
+        for row in range(r):
+            if row != pivot and aug[row][col] == 1:
+                aug[row] = [(aug[row][k] + aug[pivot][k]) % 2 for k in range(m + r)]
+    result = []
+    for pivot_row, _ in sorted(pivot_rows, key=lambda x: x[1]):
+        coeffs = aug[pivot_row][m:]
+        dual_vec = [sum(coeffs[i] * cocycle_ker[i][p] for i in range(r)) % 2 for p in range(n)]
+        result.append(dual_vec)
+    return result
+
+
 def _quotient_basis_f2(ker_vecs, im_vecs, sz):
     """Basis for ker/im over F_2 (both subspaces of F_2^sz, im ⊆ ker)."""
     if not ker_vecs:
@@ -634,7 +673,8 @@ class Leg:
             and isinstance(input, list) and bool(input) and isinstance(input[0], tuple)
         )
         if _is_grid:
-            X_perm, O_perm = list(input[0]), list(input[1])
+            X_perm = list(cast(Iterable[int], input[0]))
+            O_perm = list(cast(Iterable[int], input[1]))
             Leg._validate_grid(X_perm, O_perm)
             _tangle = Leg._grid_to_tangle(X_perm, O_perm)
             Leg._validate_tangle(_tangle)
@@ -647,12 +687,12 @@ class Leg:
         elif _is_tangle:
             Leg._validate_tangle(input)
             _braid, _ncusps = Leg._tangle_to_braid(input)
-            self.tangle = list(input)
+            self.tangle = cast(List[tuple], list(input))
             self.braid = _braid
             self.num_cusps = _ncusps
             self.name = name if name is not None else repr(self.tangle)
         elif isinstance(input, list):
-            self.braid = list(input)
+            self.braid = list(input)  # type: ignore[assignment]  # runtime-checked: braid word
             self.name = name if name is not None else repr(self.braid)
         elif isinstance(input, str):
             m = re.match(r'^(.+)\.(\d+)$', input)
@@ -863,7 +903,7 @@ class Leg:
             )
 
     @staticmethod
-    def _tangle_to_braid(tangle, debug_dir=None) -> Tuple[List[int], int]:
+    def _tangle_to_braid(tangle, debug_dir: Optional[str] = None) -> Tuple[List[int], int]:
         """
         Convert a validated tangle sequence to (braid_word_1indexed, num_cusps).
         Applies LR-II commutation rules until plat form, then extracts braid word.
@@ -878,6 +918,7 @@ class Leg:
 
         def _save_debug(rule_name):
             nonlocal step
+            assert debug_dir is not None
             import matplotlib
             matplotlib.use('Agg')
             import matplotlib.pyplot as plt
@@ -1092,18 +1133,18 @@ class Leg:
                 # Left cusp j: upper = 2j, lower = 2j+1
                 up, lo = 2 * j, 2 * j + 1
                 if mu[up] is None and mu[lo] is not None:
-                    mu[up] = mu[lo] + 1
+                    mu[up] = cast(int, mu[lo]) + 1
                     changed = True
                 elif mu[lo] is None and mu[up] is not None:
-                    mu[lo] = mu[up] - 1
+                    mu[lo] = cast(int, mu[up]) - 1
                     changed = True
                 # Right cusp j: upper = final_perm[2j], lower = final_perm[2j+1]
                 up, lo = final_perm[2 * j], final_perm[2 * j + 1]
                 if mu[up] is None and mu[lo] is not None:
-                    mu[up] = mu[lo] + 1
+                    mu[up] = cast(int, mu[lo]) + 1
                     changed = True
                 elif mu[lo] is None and mu[up] is not None:
-                    mu[lo] = mu[up] - 1
+                    mu[lo] = cast(int, mu[up]) - 1
                     changed = True
 
         return mu  # type: ignore[return-value]  # all entries are filled
@@ -1476,7 +1517,7 @@ class Leg:
     def _trace_grid_components(X_perm, O_perm):
         """Return list of (segs_h, segs_v) per link component for a grid diagram."""
         n = len(X_perm)
-        x_row_to_col = [None] * n
+        x_row_to_col: List[Optional[int]] = cast(List[Optional[int]], [None] * n)
         for j in range(n):
             x_row_to_col[X_perm[j]] = j
         visited = [False] * n
@@ -1619,7 +1660,7 @@ class Leg:
             ys = np.array(strand, dtype=float)
             t_fine = np.linspace(xs[0], xs[-1], 300)
             try:
-                from scipy.interpolate import make_interp_spline
+                from scipy.interpolate import make_interp_spline  # type: ignore[import-untyped]
                 spl = make_interp_spline(xs, ys, k=min(2, len(xs) - 1))
                 ax.plot(t_fine, spl(t_fine), color=_strand_color(k), linewidth=2)
             except Exception:
@@ -2571,7 +2612,7 @@ class DGA:
                 print(f'  d(a[{i + 1}]) = {entry}')
         else:
             # Z/n: same dict format as ZLAMBDA; coefficients are non-negative mod n
-            for i, poly_dict in enumerate(self.differential):
+            for i, poly_dict in enumerate(cast(list[dict[Any, Any]], self.differential)):
                 if not poly_dict:
                     entry = "0"
                 else:
@@ -2607,11 +2648,12 @@ class Augmentation:
               Z/p : Dict[int|tuple,int] generator → value; also ('lambda', c) → unit value
     dga     the parent DGA
 
-    Properties  (computed once, cached)
-    ------------------------------------
+    Properties / methods (computed once, cached)
+    ---------------------------------------------
     lin_hom          Dict[int, int]  Poincaré-Chekanov polynomial
     cohomology_basis                 (Z/2 only) basis for linearized cohomology
-    double_products                  (Z/2 only) cup-product table
+    double_products(return_dual_basis=False)
+                                     (Z/2 only) cup-product table; see method docstring
     """
 
     def __init__(self, data, dga: DGA, grading_mod: int = 0) -> None:
@@ -2711,17 +2753,27 @@ class Augmentation:
             result.append([c for c in cohom if c])
         return result
 
-    @cached_property
-    def double_products(self):
-        """Cup-product multiplication table on linearized cohomology (Z/2 only). See [CEKSW11].
+    @overload
+    def double_products(self, return_dual_basis: Literal[False] = ...) -> Tuple[List[List[Union[List[int], str]]], List[List[int]]]: ...
+    @overload
+    def double_products(self, return_dual_basis: Literal[True]) -> Tuple[List[List[Union[List[int], str]]], List[List[int]], List[List[int]]]: ...
 
-        Returns ``(table, co_basis)`` where:
-          - ``co_basis`` is a flat list of cohomology basis vectors (generator index lists),
-            ordered highest grade first, matching ``cohomology_basis``.
-          - ``table[j][k]`` is the product of ``co_basis[j]`` and ``co_basis[k]`` expressed
-            as a cohomology class: either ``'.'`` (zero) or a list of 0-indexed positions
-            into ``co_basis`` whose sum (over F_2) equals the product class.
+    def double_products(self, return_dual_basis: bool = False):
+        """Cup-product table on linearized cohomology (Z/2 only). See [CEKSW11].
+
+        Returns ``(table, co_basis)`` where ``co_basis`` is a flat list of cohomology basis
+        vectors (1-indexed generator lists, highest grade first, matching ``cohomology_basis``)
+        and ``table[j][k]`` is the product of ``co_basis[j]`` and ``co_basis[k]``: either
+        ``'.'`` (zero) or a list of 0-indexed positions into ``co_basis`` whose F_2 sum equals
+        the product class.  Degree convention: |m₂(α,β)| = |α| + |β| + 1.
+
+        If ``return_dual_basis=True``, also returns ``dual_co_basis`` — the list of
+        cochain-cocycle representatives (Kronecker-dual to ``co_basis``) used as m₂ inputs.
+        These satisfy d₁ᵀ = 0; using chain-cycle reps instead would give wrong products.
         """
+        if hasattr(self, '_double_products_cache'):
+            table, co_basis, dual_co_basis = self._double_products_cache
+            return (table, co_basis, dual_co_basis) if return_dual_basis else (table, co_basis)
         if self.dga.ring != GroundRing.Z2:
             raise NotImplementedError(
                 'double_products is only implemented over Z/2'
@@ -2729,91 +2781,82 @@ class Augmentation:
         double_diff = self.dga.lin_diff(self, 2)
         ld = self.dga.lin_diff(self)
         gs = self.dga._gens_spaces
+        n_spaces = len(gs)
+
+        # co_basis: chain-cycle representatives (for decode and return value).
         co_basis = [gen for space in self.cohomology_basis for gen in space]
+        co_basis_sets = [set(cb) for cb in co_basis]
 
-        # Map each 1-indexed generator to its 0-indexed grading-space position.
-        gen_to_k = {g: k for k, space in enumerate(gs) for g in space}
-
-        # Build a decoder for each grading space k:
-        #   im_pivots:    {pivot_col: reduced_row}  (image of incoming diff)
-        #   cohom_pivots: [(pivot_col, reduced_row, flat_co_basis_idx)]
-        decoders: Dict[int, tuple] = {}
-        co_offset = 0
-        for k, space_basis in enumerate(self.cohomology_basis):
-            space = gs[k]
-            sz = len(space)
-            # Incoming differential columns = image vectors in this space.
-            if k == 0 or not gs[k - 1]:
-                im_vecs = []
+        # dual_co_basis: cochain-cocycle representatives, Kronecker-dual to co_basis.
+        # The m2 formula is the adjoint of d2 and requires cochain-cocycle inputs;
+        # chain-cycle reps that are not cochain-cocycles give wrong products.
+        dual_co_basis: List[List[int]] = []
+        for k in range(1, n_spaces + 1):
+            space = gs[k - 1]
+            space_chain_cycles = self.cohomology_basis[k - 1]
+            if not space or not space_chain_cycles:
+                continue
+            n_k = len(space)
+            gen_to_idx = {g: i for i, g in enumerate(space)}
+            # ker(d1^T: space → gs[k-2]) = null space of (d1: gs[k-2] → space)^T
+            if k == 1 or not gs[k - 2]:
+                cocycle_ker: List[List[int]] = [
+                    [1 if i == j else 0 for j in range(n_k)] for i in range(n_k)
+                ]
             else:
-                mat_in = self.dga._diff_matrix_f2(k, ld)
+                mat_in = self.dga._diff_matrix_f2(k - 1, ld)  # gs[k-2] → space
                 if mat_in and mat_in[0]:
-                    im_vecs = [[mat_in[r][c] for r in range(len(mat_in))]
-                               for c in range(len(mat_in[0]))]
+                    n_prev = len(mat_in[0])
+                    mat_in_T = [[mat_in[j][i] for j in range(n_k)]
+                                for i in range(n_prev)]
+                    cocycle_ker = _null_space_f2(mat_in_T) or [
+                        [1 if i == j else 0 for j in range(n_k)] for i in range(n_k)
+                    ]
                 else:
-                    im_vecs = []
-            # Build im pivot rows.
-            im_pivots: Dict[int, List[int]] = {}
-            for v in im_vecs:
-                r = list(v)
-                for pc in sorted(im_pivots):
-                    if r[pc]:
-                        r = [r[j] ^ im_pivots[pc][j] for j in range(sz)]
-                pc = next((j for j, x in enumerate(r) if x), None)
-                if pc is not None:
-                    im_pivots[pc] = r
-            # Build cohomology basis pivot rows, recording their flat index.
-            cohom_pivots: List[tuple] = []
-            cohom_pivot_dict: Dict[int, List[int]] = {}
-            for i, vec_gens in enumerate(space_basis):
-                r = [1 if g in vec_gens else 0 for g in space]
-                for pc in sorted(im_pivots):
-                    if r[pc]:
-                        r = [r[j] ^ im_pivots[pc][j] for j in range(sz)]
-                for pc, pr, _ in cohom_pivots:
-                    if r[pc]:
-                        r = [r[j] ^ pr[j] for j in range(sz)]
-                pc = next((j for j, x in enumerate(r) if x), None)
-                if pc is not None:
-                    cohom_pivots.append((pc, r, co_offset + i))
-                    cohom_pivot_dict[pc] = r
-            decoders[k] = (space, sz, im_pivots, cohom_pivots)
-            co_offset += len(space_basis)
+                    cocycle_ker = [
+                        [1 if i == j else 0 for j in range(n_k)] for i in range(n_k)
+                    ]
+            chain_sets = [frozenset(gen_to_idx[g] for g in cc) for cc in space_chain_cycles]
+            dual_vecs = _dual_cocycle_basis_f2(cocycle_ker, chain_sets, n_k)
+            for dv in dual_vecs:
+                dual_co_basis.append([space[i] for i in range(n_k) if dv[i]])
 
-        def decode_cycle(result_gens):
-            """Express a product cycle as 0-indexed co_basis positions, or '.' if zero."""
+        # Precompute: ordered pair (a,b) → generators whose d2 contains (a,b).
+        pair_to_gens: Dict[tuple, List[int]] = {}
+        for i, poly in enumerate(double_diff):
+            for m in poly:
+                if len(m) == 2:
+                    pair_to_gens.setdefault((m[0], m[1]), []).append(i + 1)
+
+        def decode_product(result_gens):
+            """Decode m2 output via Kronecker pairing with the chain-cycle co_basis.
+
+            <psi, c_j> = sum_{g in c_j} psi(g) mod 2 is well-defined on cohomology
+            because d1(c_j) = 0, so adding a coboundary to psi does not change the
+            pairing.
+            """
             if not result_gens:
                 return '.'
-            k = gen_to_k.get(result_gens[0])
-            if k is None:
-                return '.'
-            space, sz, im_pivots, cohom_pivots = decoders[k]
-            v = [1 if g in result_gens else 0 for g in space]
-            for pc in sorted(im_pivots):
-                if v[pc]:
-                    v = [v[j] ^ im_pivots[pc][j] for j in range(sz)]
-            coords = []
-            for pc, pr, flat_idx in sorted(cohom_pivots, key=lambda t: t[0]):
-                if v[pc]:
-                    v = [v[j] ^ pr[j] for j in range(sz)]
-                    coords.append(flat_idx)
+            result_set = set(result_gens)
+            coords = [j for j, cb_set in enumerate(co_basis_sets)
+                      if sum(1 for g in cb_set if g in result_set) % 2]
             return coords if coords else '.'
 
         def multiply_once(first, second):
             count = Counter()
             for a_gen in first:
                 for b_gen in second:
-                    pair = tuple(sorted([a_gen, b_gen]))
-                    for i, poly in enumerate(double_diff):
-                        if pair in [tuple(sorted(m)) for m in poly if len(m) == 2]:
-                            count[i + 1] += 1
+                    for gen in pair_to_gens.get((a_gen, b_gen), []):
+                        count[gen] += 1
             result_gens = [g for g, c in count.items() if c % 2 == 1]
-            return decode_cycle(result_gens)
+            return decode_product(result_gens)
 
-        table = [[multiply_once(co_basis[j], co_basis[k])
-                  for k in range(len(co_basis))]
-                 for j in range(len(co_basis))]
-        return table, co_basis
+        n = len(co_basis)
+        table = [[multiply_once(dual_co_basis[j], dual_co_basis[k])
+                  for k in range(n)]
+                 for j in range(n)]
+        self._double_products_cache = (table, co_basis, dual_co_basis)
+        return (table, co_basis, dual_co_basis) if return_dual_basis else (table, co_basis)
 
 
 # ============================================================

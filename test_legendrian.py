@@ -38,6 +38,28 @@ HOPF = [2, 2]
 HOPF_MASLOV = [1, 0]
 
 
+def _ceksw_knot(k: int, l: int, m: int) -> 'Leg':
+    """Three-parameter Legendrian knot family from [CEKSW11] §3.
+
+    Requires k > l+1 > m+1 >= 2 so the LCH grades a=k-l-1, b=k-m-1, c=l-m-1
+    are all distinct and positive.
+    """
+    tangle = (
+        (k+1) * [('<', 0)]
+        + [('X', i) for i in range(1, 2*k, 2)]
+        + (k-1) * [('>',2)]
+        + l * [('<', 2)]
+        + [('X', i) for i in range(3, 2*l+2, 2)]
+        + (l-1) * [('>',4)]
+        + m * [('<', 4)]
+        + [('X', i) for i in range(5, 2*m+4, 2)]
+        + (m-1) * [('>',6)]
+        + [('X',1),('X',3),('X',2),('X',2),('X',1),('X',3)]
+        + 4 * [('>',0)]
+    )
+    return Leg(tangle)
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -456,7 +478,7 @@ class TestCupProduct:
 
     def test_double_products_returns_square_table(self):
         augm = Leg(FIG_EIGHT).augmentations()[0]
-        table, basis = augm.double_products
+        table, basis = augm.double_products()
         n = len(basis)
         assert len(table) == n
         assert all(len(row) == n for row in table)
@@ -464,7 +486,7 @@ class TestCupProduct:
     def test_double_products_entries_are_cohom_coords(self):
         """Every non-'.' entry is a list of valid 0-indexed positions into co_basis."""
         augm = Leg(FIG_EIGHT).augmentations()[0]
-        table, basis = augm.double_products
+        table, basis = augm.double_products()
         n = len(basis)
         for row in table:
             for entry in row:
@@ -473,20 +495,164 @@ class TestCupProduct:
                     all(isinstance(i, int) and 0 <= i < n for i in entry)
                 )
 
-    def test_double_products_nonzero_values(self):
-        """mK5_1 has an augmentation where co_basis[2]*co_basis[4] = co_basis[0]."""
-        for b in ATLAS['mK5_1']:
-            leg = Leg(b)
-            if leg.rot != 0:
+    @pytest.mark.parametrize('name', [
+        'mK3_1', 'K4_1',  'mK5_1', 'mK5_2',
+        'K6_1',  'mK6_2', 'K7_3',  'mK7_2',
+        'mK7_1', 'mK7_5', 'mK7_7',
+        'K9_46', 'mK9_44', 'mK9_45', 'mK9_47',
+    ])
+    def test_double_products_associative(self, name):
+        """Cup product satisfies (a·b)·c == a·(b·c) for every basis triple."""
+        augm = Leg(ATLAS[name][0]).augmentations()[0]
+        table, basis = augm.double_products()
+        n = len(basis)
+
+        def mul(x, y):
+            result = set()
+            for j in x:
+                for k in y:
+                    entry = table[j][k]
+                    if entry != '.':
+                        result.symmetric_difference_update(entry)
+            return frozenset(result)
+
+        for a in range(n):
+            for b in range(n):
+                for c in range(n):
+                    assert mul(mul({a}, {b}), {c}) == mul({a}, mul({b}, {c})), \
+                        f"associativity fails at ({a},{b},{c}) for {name}"
+
+    def test_trefoil_cup_product_sabloff(self):
+        """Sabloff et al Example (lines 744-756): the standard trefoil has an augmentation
+        where the two degree-0 basis elements b, c multiply to give the unique degree-1
+        element a, with all other products zero, and the product is commutative."""
+        for augm in Leg(TREFOIL).augmentations():
+            table, basis = augm.double_products()
+            if table[1][2] == '.':
                 continue
-            dga = leg.dga()
-            for augm in dga.augmentations():
-                table, basis = augm.double_products
-                if table[2][4] != '.':
-                    assert table[2][4] == [0]
-                    assert table[4][2] == [0]
-                    return
-        assert False, "expected a non-zero cup product for mK5_1"
+            assert len(basis) == 3
+            assert table[1][2] == [0]   # b * c = a
+            assert table[2][1] == [0]   # c * b = a (commutative)
+            assert all(table[i][j] == '.'
+                       for i in range(3) for j in range(3)
+                       if (i, j) not in [(1, 2), (2, 1)])
+            return
+        assert False, "no trefoil augmentation with non-trivial cup product found"
+
+    def test_mK9_45_has_nontrivial_cup_products(self):
+        """Sabloff et al Remark (lines 855-861): mK9_45 has augmentations with
+        non-trivial (non-zero) cup products."""
+        augms = Leg(ATLAS['mK9_45'][0]).augmentations()
+        for augm in augms:
+            table, basis = augm.double_products()
+            if any(table[j][k] != '.' for j in range(len(basis)) for k in range(len(basis))):
+                return
+        assert False, "expected a non-trivial cup product for mK9_45"
+
+    def test_mK9_47_has_noncommutative_cup_products(self):
+        """Sabloff et al: mK9_47 has augmentations with non-commutative cup products."""
+        augms = Leg(ATLAS['mK9_47'][0]).augmentations()
+        for augm in augms:
+            table, basis = augm.double_products()
+            n = len(basis)
+            if any(table[j][k] != table[k][j] for j in range(n) for k in range(n)):
+                return
+        assert False, "expected non-commutative cup products for mK9_47"
+
+    def test_double_products_grading(self):
+        """Cup product of degree-p and degree-q elements lies in degree p+q+1 (Maslov).
+
+        Derivation: d₂(c) has pairs [a,b] with |a|+|b| = |c|-1 (DGA diff lowers by 1),
+        so m₂(α,β)(c) can only be nonzero when |α|+|β| = |c|-1, i.e. |m₂(α,β)| = |α|+|β|+1.
+        """
+        augm = Leg(TREFOIL).augmentations()[0]
+        table, co_basis = augm.double_products()
+        if not co_basis:
+            pytest.skip("no cohomology basis")
+        gr = augm.dga.leg.grading
+        deg = [gr[cb[0] - 1] for cb in co_basis]
+        n = len(co_basis)
+        for j in range(n):
+            for k in range(n):
+                if table[j][k] != '.':
+                    expected = deg[j] + deg[k] + 1
+                    for idx in table[j][k]:
+                        assert deg[idx] == expected, (
+                            f"table[{j}][{k}] → co_basis[{idx}] has degree {deg[idx]}, "
+                            f"expected {expected} = {deg[j]}+{deg[k]}+1"
+                        )
+
+    def test_dual_cobasis_are_cochain_cocycles(self):
+        """Every dual basis element used as m₂ input is a cochain-cocycle (d₁ᵀ = 0).
+
+        The m₂ formula is the adjoint of d₂ and requires cochain-cocycle inputs.
+        This checks that double_products(return_dual_basis=True) exposes inputs
+        satisfying d₁ᵀ(α) = 0 for each α in dual_co_basis.
+        """
+        for label, braid in [('trefoil', TREFOIL), ('mK9_47', ATLAS['mK9_47'][0])]:
+            augm = Leg(braid).augmentations()[0]
+            ld = augm.dga.lin_diff(augm)
+            _, _, dual_co_basis = augm.double_products(return_dual_basis=True)
+
+            def apply_d1T(gen_support):
+                # d₁ᵀ(h) = {a : h appears in d₁(a)}, summed over h in gen_support
+                result: set = set()
+                for h in gen_support:
+                    for a_idx, poly in enumerate(ld):
+                        for mono in poly:
+                            if mono[0] == h:
+                                result ^= {a_idx + 1}
+                return result
+
+            for alpha in dual_co_basis:
+                d1T = apply_d1T(alpha)
+                assert not d1T, (
+                    f"dual basis element {alpha} has d₁ᵀ = {sorted(d1T)} ≠ 0 for {label}"
+                )
+
+    @pytest.mark.parametrize('k,l,m', [(8, 4, 1), (8, 5, 1)])
+    def test_ceksw_knot_cup_products(self, k, l, m):
+        """[CEKSW11] §3 Theorem: the (k,l,m) family knot has normalized aug_count 1.0,
+        7-dimensional LCH at grades ±a, ±b, ±c, +1, and 9 specific cup products.
+
+        Uses (8,4,1) [grades 3,6,2] and (8,5,1) [grades 2,6,3] — ~15s and ~50s each.
+        All augmentations yield the same cohomology ring for these cases.
+        """
+        grade_a, grade_b, grade_c = k-l-1, k-m-1, l-m-1
+        leg = _ceksw_knot(k, l, m)
+        dga = leg.dga()
+        assert dga.aug_count() == 1.0  # Ng-Sabloff normalized invariant (lines 795-853)
+        augm = leg.augmentations()[0]  # all augmentations give the same ring
+
+        # LCH is 7-dimensional with dim=1 at each of the predicted grades
+        lh = augm.lin_hom
+        for g in (grade_a, -grade_a, grade_b, -grade_b, grade_c, -grade_c, 1):
+            assert lh.get(g, 0) == 1, f"({k},{l},{m}): expected dim 1 at grade {g}"
+        assert sum(lh.values()) == 7
+
+        # Cup products: each grade appears once so grade uniquely identifies the class
+        table, co_basis = augm.double_products()
+        gr = leg.grading
+        grade_to_idx = {gr[cb[0] - 1]: i for i, cb in enumerate(co_basis)}
+
+        def cup(g1, g2):
+            return table[grade_to_idx[g1]][grade_to_idx[g2]]
+
+        # Left column: Poincare duality pairings
+        t_idx = grade_to_idx[1]
+        for g in (grade_a, grade_b, grade_c):
+            assert cup(g, -g)  == [t_idx], f"({k},{l},{m}): [+{g}]u[-{g}] should be [t]"
+            assert cup(-g, g)  == [t_idx], f"({k},{l},{m}): [-{g}]u[+{g}] should be [t]"
+
+        # Right column: non-symmetric products distinguishing K from its Legendrian mirror
+        assert cup(grade_c,  -grade_b) == [grade_to_idx[-grade_a]]  # [c1]u[b2] = [a2]
+        assert cup(grade_a,   grade_c) == [grade_to_idx[ grade_b]]  # [a1]u[c1] = [b1]
+        assert cup(-grade_b,  grade_a) == [grade_to_idx[-grade_c]]  # [b2]u[a1] = [c2]
+
+        # Exactly 9 nonzero products
+        n = len(co_basis)
+        total_nonzero = sum(table[j][kk] != '.' for j in range(n) for kk in range(n))
+        assert total_nonzero == 9, f"({k},{l},{m}): expected 9 nonzero products, got {total_nonzero}"
 
 
 # ---------------------------------------------------------------------------
@@ -1833,3 +1999,109 @@ class TestAugReferenceBulk:
         ref  = _ref_augmentations_zn(dga3, grading_mod=gm)
         assert len(prod) == len(ref)
         assert {frozenset(a.data.items()) for a in prod} == {frozenset(d.items()) for d in ref}
+
+
+# ---------------------------------------------------------------------------
+# Section 18: minimize_generators
+# ---------------------------------------------------------------------------
+
+from auxiliary_data.grid_atlas import minimize_generators as _min_gen
+
+
+def _ng(grid):
+    leg = Leg(grid)
+    return len(leg.braid) + leg.num_cusps
+
+
+_MINGEN_STRIDE = 4  # sample every Nth entry to keep test time ~1s; full atlas covered
+
+
+def _minimize_generators_check(atlas):
+    # Flatten all (name, rep_index, grid) triples, sample every _MINGEN_STRIDE-th
+    # entry across the sorted atlas so coverage is spread throughout, not front-loaded.
+    all_cases = [
+        (name, i, grid)
+        for name in sorted(atlas)
+        for i, grid in enumerate(atlas[name])
+    ]
+    failures = []
+    for idx, (name, i, grid) in enumerate(all_cases):
+        if idx % _MINGEN_STRIDE != 0:
+            continue
+        orig_ng = _ng(grid)
+        best_xp, best_op, best_ng = _min_gen(*grid)
+        best_grid = (list(best_xp), list(best_op))
+        actual_ng = _ng(best_grid)
+        if best_ng != actual_ng:
+            failures.append(f'{name}.{i}: reported {best_ng} but actual {actual_ng}')
+        if best_ng > orig_ng:
+            failures.append(f'{name}.{i}: minimized ({best_ng}) > original ({orig_ng})')
+    return failures
+
+
+def test_minimize_generators_knot_atlas():
+    failures = _minimize_generators_check(_GA)
+    assert not failures, '\n'.join(failures)
+
+
+def test_minimize_generators_link_atlas():
+    failures = _minimize_generators_check(_LGA)
+    assert not failures, '\n'.join(failures)
+
+
+# ---------------------------------------------------------------------------
+# Section 19: Petkova atlas loader
+# ---------------------------------------------------------------------------
+
+from auxiliary_data.petkova_atlas import (
+    _DATA_DIR as _PETKOVA_DATA_DIR,
+    layer1 as _petkova_layer1,
+    layer2 as _petkova_layer2,
+    layer3 as _petkova_layer3,
+    layer1_by_id as _petkova_layer1_by_id,
+    layer1_by_knot as _petkova_layer1_by_knot,
+    to_leg_grid as _petkova_to_leg_grid,
+)
+
+_PETKOVA_AVAILABLE = (_PETKOVA_DATA_DIR / 'layer1.csv').exists()
+_petkova_skip = pytest.mark.skipif(
+    not _PETKOVA_AVAILABLE,
+    reason='Petkova CSV data not present in auxiliary_data/',
+)
+
+_PETKOVA_STRIDE = 4  # sample every Nth layer-1 entry for to_leg_grid checks
+
+
+@_petkova_skip
+def test_petkova_layer_counts():
+    assert sum(1 for _ in _petkova_layer1()) == 2696
+    assert sum(1 for _ in _petkova_layer2()) == 2219
+    assert sum(1 for _ in _petkova_layer3()) == 2888
+
+
+@_petkova_skip
+def test_petkova_layer1_by_knot_count():
+    assert len(_petkova_layer1_by_knot()) == 466
+
+
+@_petkova_skip
+def test_petkova_layer1_by_id_roundtrip():
+    by_id = _petkova_layer1_by_id()
+    for e in _petkova_layer1():
+        assert by_id[e.grid_id] is e or by_id[e.grid_id].grid_id == e.grid_id
+
+
+@_petkova_skip
+def test_petkova_to_leg_grid():
+    # Verify tb and |rot| match the CSV metadata for every _PETKOVA_STRIDE-th entry.
+    failures = []
+    for idx, e in enumerate(_petkova_layer1()):
+        if idx % _PETKOVA_STRIDE != 0:
+            continue
+        x, o = _petkova_to_leg_grid(e)
+        leg = Leg((list(x), list(o)))
+        if leg.tb != e.tb:
+            failures.append(f'{e.grid_id}: tb {leg.tb} != {e.tb}')
+        if abs(leg.rot) != abs(e.r):
+            failures.append(f'{e.grid_id}: |rot| {abs(leg.rot)} != {abs(e.r)}')
+    assert not failures, '\n'.join(failures)
