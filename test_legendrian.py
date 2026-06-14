@@ -17,6 +17,7 @@ import pytest
 from legendrian import (
     Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS, _rank_f2,
     AugSearchLimitError, DEFAULT_AUG_SEARCH_LIMIT,
+    whitehead_double, twisted_2cable, two_copy, two_copy_shifted,
 )
 
 
@@ -281,6 +282,50 @@ class TestLinearizedHomology:
         assert len(polys) == 1
         assert polys[0] == {1: 1, 0: 2}
 
+    @pytest.mark.parametrize('ring', ['Z3', 'Z5'])
+    def test_chekanov_pair_lin_hom_ring_independent(self, ring):
+        """LCH polynomials for the Chekanov pair are the same over Z/3 and Z/5 as over Z/2."""
+        assert Leg(M52_A).dga(ring).all_lin_hom() == [{2: 1, 1: 1, -2: 1}]
+        assert Leg(M52_B).dga(ring).all_lin_hom() == [{1: 1, 0: 2}]
+
+    @pytest.mark.parametrize('ring', ['Z2', 'Z3'])
+    def test_mk8_21_lin_hom(self, ring):
+        """mK8_21 has two distinct LCH polynomials, same over Z/2 and Z/3."""
+        polys = Leg('mK8_21').dga(ring).all_lin_hom()
+        assert set(frozenset(p.items()) for p in polys) == {
+            frozenset({1: 2, 0: 4, -1: 1}.items()),
+            frozenset({1: 1, 0: 2}.items()),
+        }
+
+    @pytest.mark.parametrize('ring', ['Z2', 'Z3'])
+    def test_mk9_45_1_lin_hom_contains_known(self, ring):
+        """mK9_45.1 has t^2+2t+2+t^-1+t^-2 as an LCH polynomial (verified by hand)."""
+        polys = Leg('mK9_45.1').dga(ring).all_lin_hom()
+        assert {2: 1, 1: 2, 0: 2, -1: 1, -2: 1} in polys
+
+    def test_format_poincare_trefoil(self):
+        augm = Leg(TREFOIL).augmentations()[0]
+        assert augm.format_poincare() == 't^1 + 2*t^0'
+
+    def test_format_poincare_fig_eight(self):
+        augm = Leg(FIG_EIGHT).augmentations()[0]
+        assert augm.format_poincare() == '2*t^1 + t^-1'
+
+    def test_all_lin_hom_as_str_trefoil(self):
+        result = Leg(TREFOIL).all_lin_hom(as_str=True)
+        assert result == ['t^1 + 2*t^0']
+
+    def test_all_lin_hom_as_str_fig_eight(self):
+        result = Leg(FIG_EIGHT).all_lin_hom(as_str=True)
+        assert result == ['2*t^1 + t^-1']
+
+    def test_all_lin_hom_as_str_returns_strings(self):
+        result = Leg(TREFOIL).all_lin_hom(as_str=True)
+        assert all(isinstance(s, str) for s in result)
+
+    def test_all_lin_hom_as_str_m52a(self):
+        assert Leg(M52_A).all_lin_hom(as_str=True) == ['t^2 + t^1 + t^-2']
+
 
 # ---------------------------------------------------------------------------
 # Section 4b: Cohomology basis
@@ -468,6 +513,25 @@ class TestZnLinkAugmentations:
         for a in augs:
             prod = a.data[('lambda', 0)] * a.data[('lambda', 1)] % n
             assert prod == 1, f"maslov={maslov}: λ_0·λ_1 = {prod} ≠ 1 mod {n}"
+
+    @pytest.mark.parametrize("ring", ["Z2", "Z3", "Z5"])
+    def test_hopf_lin_hom_profiles_ring_independent(self, ring):
+        """LCH profile set for the Hopf link is the same over Z/2, Z/3, Z/5."""
+        augs = Leg(HOPF, maslov=HOPF_MASLOV).dga(ring).augmentations()
+        profiles = {frozenset(a.lin_hom.items()) for a in augs}
+        expected = {
+            frozenset({0: 1, 1: 1}.items()),
+            frozenset({0: 2, 1: 2}.items()),
+        }
+        assert profiles == expected
+
+    def test_hopf_lin_hom_values_z3(self):
+        """Concrete LCH values for the Hopf link over Z/3: 6 augs give {0:1,1:1}, 1 gives {0:2,1:2}."""
+        augs = Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3').augmentations()
+        from collections import Counter
+        counts = Counter(frozenset(a.lin_hom.items()) for a in augs)
+        assert counts[frozenset({0: 1, 1: 1}.items())] == 6
+        assert counts[frozenset({0: 2, 1: 2}.items())] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -698,6 +762,15 @@ class TestRulings:
     def test_ruling_invariant_propagates_guard(self):
         with pytest.raises(ValueError):
             Leg(LINK_2, maslov=[0, 0]).ruling_invariant(grading_mod=0)
+
+    def test_format_ruling_invariant_trefoil(self):
+        assert Leg(TREFOIL).format_ruling_invariant() == 'z^2 + 2*z^0'
+
+    def test_format_ruling_invariant_fig_eight_ungraded(self):
+        assert Leg(FIG_EIGHT).format_ruling_invariant(grading_mod=1) == 'z^2 + z^0'
+
+    def test_format_ruling_invariant_zero(self):
+        assert Leg(ATLAS['K3_1'][0]).format_ruling_invariant(grading_mod=2) == '0'
 
 
 # ---------------------------------------------------------------------------
@@ -2105,3 +2178,61 @@ def test_petkova_to_leg_grid():
         if abs(leg.rot) != abs(e.r):
             failures.append(f'{e.grid_id}: |rot| {abs(leg.rot)} != {abs(e.r)}')
     assert not failures, '\n'.join(failures)
+
+
+# ---------------------------------------------------------------------------
+# Section 20: Satellite constructions
+# ---------------------------------------------------------------------------
+# Universal formulas (verified across all 109 single-component atlas knots):
+#   whitehead_double(K):  num_components=1, tb=1,       rot=0
+#   twisted_2cable(K):    num_components=1, tb=4*tb+1,  rot=2*rot
+#   two_copy(K):          num_components=2, tb=4*tb,    rot=(0,0) when rot(K)=0;
+#                         for rot(K)≠0, rot depends on more than just (tb,rot)
+#   two_copy_shifted(K):  num_components=2, tb=0,       rot same pattern as two_copy
+
+def _all_atlas_knots():
+    """All single-component Leg objects from ATLAS."""
+    return [Leg(b) for braids in ATLAS.values() for b in braids
+            if Leg(b).num_components == 1]
+
+
+class TestConstructions:
+
+    def test_atlas_num_components(self):
+        for k in _all_atlas_knots():
+            assert whitehead_double(k).num_components == 1, k.name
+            assert twisted_2cable(k).num_components == 1, k.name
+            assert two_copy(k).num_components == 2, k.name
+            assert two_copy_shifted(k).num_components == 2, k.name
+
+    def test_atlas_whitehead_double_tb_rot(self):
+        for k in _all_atlas_knots():
+            wd = whitehead_double(k)
+            assert wd.tb == 1, k.name
+            assert wd.rot == 0, k.name
+
+    def test_atlas_twisted_2cable_tb_rot(self):
+        for k in _all_atlas_knots():
+            tc = twisted_2cable(k)
+            assert tc.tb == 4 * k.tb + 1, k.name
+            assert tc.rot == 2 * k.rot, k.name
+
+    def test_atlas_two_copy_tb(self):
+        for k in _all_atlas_knots():
+            assert two_copy(k).tb == 4 * k.tb, k.name
+
+    def test_atlas_two_copy_shifted_tb(self):
+        for k in _all_atlas_knots():
+            assert two_copy_shifted(k).tb == 0, k.name
+
+    def test_atlas_two_copy_rot_zero_for_rot0_knots(self):
+        for k in _all_atlas_knots():
+            if k.rot == 0:
+                assert two_copy(k).rot == (0, 0), k.name
+                assert two_copy_shifted(k).rot == (0, 0), k.name
+
+    def test_raises_on_link_input(self):
+        lk = Leg(LINK_2, maslov=[0, 0])
+        for fn in (whitehead_double, twisted_2cable, two_copy, two_copy_shifted):
+            with pytest.raises(ValueError):
+                fn(lk)
