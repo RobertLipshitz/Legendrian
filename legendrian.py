@@ -1220,16 +1220,24 @@ class Leg:
             backend = list(reversed([h - x for x in b]))
             return abs((self._trugrad(b, 1) + self._trugrad(backend, len(b))) // 2)
 
-        # For each component, the rotation number is half the total "inconsistency"
-        # of the Maslov potential at the right cusps.  At right cusp j, the expected
-        # potential difference is +1 (μ[upper] = μ[lower] + 1); the actual difference
-        # may differ by 2r_c (twice the component's rotation number).
+        # Each component is a single cycle of strands joined by cusp edges (every
+        # strand meets exactly one left cusp and one right cusp).  At every cusp the
+        # expected potential difference is +1 (μ[upper] = μ[lower] + 1).
+        # strand_potentials seeds one strand per component and propagates this
+        # constraint around the cycle, so all edges except the one that closes the
+        # cycle are consistent; the entire rotation defect lands on that closing edge,
+        # which may be a left OR a right cusp depending on propagation order.  Summing
+        # the defect over all cusps (left and right) therefore captures it in every
+        # case; the component's rotation number is half the total defect.
         mu = self.strand_potentials
         comp_of, final_perm = self._comp_and_perm
         totals = [0] * self.num_components
         for j in range(self.num_cusps):
-            up = final_perm[2 * j]
-            lo = final_perm[2 * j + 1]
+            # Left cusp j: upper = 2j, lower = 2j+1.
+            up, lo = 2 * j, 2 * j + 1
+            totals[comp_of[up]] += mu[up] - mu[lo] - 1
+            # Right cusp j: upper = final_perm[2j], lower = final_perm[2j+1].
+            up, lo = final_perm[2 * j], final_perm[2 * j + 1]
             totals[comp_of[up]] += mu[up] - mu[lo] - 1
         return tuple(abs(t // 2) for t in totals)
 

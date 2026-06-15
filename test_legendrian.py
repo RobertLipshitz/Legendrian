@@ -2372,13 +2372,15 @@ class TestConstructions:
             assert tc.tb == 4 * k.tb + 1, k.name
             assert tc.rot == 2 * k.rot, k.name
 
-    def test_atlas_two_copy_tb(self):
+    def test_atlas_two_copy_tb_rot(self):
         for k in _all_atlas_knots():
             assert two_copy(k).tb == 4 * k.tb, k.name
+            assert two_copy(k).rot == (k.rot, k.rot), k.name
 
-    def test_atlas_two_copy_shifted_tb(self):
+    def test_atlas_two_copy_shifted_tb_rot(self):
         for k in _all_atlas_knots():
             assert two_copy_shifted(k).tb == 0, k.name
+            assert two_copy_shifted(k).rot == (k.rot, k.rot), k.name
 
     def test_atlas_two_copy_rot_zero_for_rot0_knots(self):
         for k in _all_atlas_knots():
