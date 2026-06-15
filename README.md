@@ -9,7 +9,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (2966 tests) |
+| `test_legendrian.py` | Test suite (2981 tests) |
 | `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
@@ -311,9 +311,10 @@ Module-level functions that build a new `Leg` from an existing one:
 | `twisted_2cable(leg)` | Legendrian twisted 2-cable of `leg` |
 | `two_copy(leg)` | Legendrian 2-copy (push-off): 2-component link of `leg` and its push-off; `maslov=[0,0]` |
 | `two_copy_shifted(leg)` | Same as `two_copy` but with `maslov=[1,0]` |
+| `split_augmentation(aug1, aug2)` | Given two Z/2 augmentations of a knot `K`, returns the induced split augmentation of `two_copy(K)`; pure comp-1 generators receive `aug1`'s values, pure comp-2 generators receive `aug2`'s values, mixed generators map to 0 |
 
 ```python
-from legendrian import Leg, whitehead_double, twisted_2cable, two_copy, two_copy_shifted
+from legendrian import Leg, whitehead_double, twisted_2cable, two_copy, two_copy_shifted, split_augmentation
 
 k = Leg('mK3_1')
 wd = whitehead_double(k)        # Leg('WhiteheadDouble(mK3_1)')
@@ -321,6 +322,11 @@ tc = twisted_2cable(k)          # Leg('Twisted2Cable(mK3_1)')
 lk = two_copy(k)                # 2-component link; lk(K, K') = tb(k)
 lk2 = two_copy_shifted(k)       # same link, maslov shifted by 1 on first component
 print(wd.tb, wd.rot)
+
+k4 = Leg('K4_1')
+aug1, aug2 = k4.dga().augmentations()
+s = split_augmentation(aug1, aug2)  # augmentation of two_copy(K4_1)
+print(s.lin_hom)                    # {1: 7, -1: 5}
 ```
 
 ## Examples

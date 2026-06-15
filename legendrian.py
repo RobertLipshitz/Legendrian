@@ -3061,7 +3061,7 @@ def _cable_parts(leg: Leg):
     """Shared braid ingredients for 2-cable constructions."""
     p = leg.num_cusps
     pp = [4 * i - 2 for i in range(1, p + 1)]
-    dc = [x for gen in leg.braid for x in (2*gen, 2*gen + 1, 2*gen - 1, 2*gen)]
+    dc = [x for gen in leg.braid for x in (2*gen, 2*gen - 1, 2*gen + 1, 2*gen)]
     return pp, dc
 
 
@@ -3114,3 +3114,63 @@ def two_copy_shifted(leg: Leg) -> Leg:
         raise ValueError('two_copy_shifted requires a single-component knot')
     pp, dc = _cable_parts(leg)
     return Leg(pp + dc + pp, maslov=[1, 0], name=f'TwoCopyShifted({leg.name})')
+
+
+def split_augmentation(
+    aug1: 'Augmentation',
+    aug2: 'Augmentation',
+    _tc_dga: Optional['DGA'] = None,
+) -> 'Augmentation':
+    """
+    Construct the split augmentation of two_copy(K) from two Z/2 augmentations of K.
+
+    Given Z/2 augmentations aug1, aug2 of a knot K, returns the induced augmentation
+    of two_copy(K) where pure comp-1 generators receive aug1's values, pure comp-2
+    generators receive aug2's values, and mixed generators map to 0.
+
+    The generator correspondence (p = K.num_cusps, m = len(K.braid)):
+      - K braid crossing g (1-indexed): comp-1 at index p + 4*(g-1) + 2,
+        comp-2 at p + 4*(g-1) + 3 in two_copy(K)
+      - K cusp j (0-indexed): comp-1 at 2*p + 4*m + 2*j + 1,
+        comp-2 at 2*p + 4*m + 2*j + 2 in two_copy(K)
+
+    Both augmentations must be Z/2 augmentations of the same single-component Leg,
+    with the same grading_mod.
+
+    _tc_dga: advanced use only — pass two_copy_shifted(K).dga() to target the shifted
+    2-copy instead of two_copy(K).  The generator correspondence is identical since
+    both constructions use the same braid word.
+    """
+    if aug1.dga.ring != GroundRing.Z2 or aug2.dga.ring != GroundRing.Z2:
+        raise NotImplementedError('split_augmentation is only implemented over Z/2')
+    if aug1.dga.leg is not aug2.dga.leg:
+        raise ValueError('aug1 and aug2 must be augmentations of the same Leg')
+    if aug1.grading_mod != aug2.grading_mod:
+        raise ValueError('aug1 and aug2 must have the same grading_mod')
+    K = aug1.dga.leg
+    if K.num_components != 1:
+        raise ValueError('split_augmentation requires a single-component knot')
+
+    p = K.num_cusps
+    m = len(K.braid)
+    aug1_set = set(aug1.data)
+    aug2_set = set(aug2.data)
+
+    tc_dga = _tc_dga if _tc_dga is not None else two_copy(K).dga()
+
+    split_gens = []
+    for g in range(1, m + 1):
+        base = p + 4 * (g - 1)
+        if g in aug1_set:
+            split_gens.append(base + 2)   # comp-1 pure copy of K crossing g
+        if g in aug2_set:
+            split_gens.append(base + 3)   # comp-2 pure copy of K crossing g
+    for j in range(p):
+        k_cusp = m + j + 1
+        cusp_base = 2 * p + 4 * m + 2 * j
+        if k_cusp in aug1_set:
+            split_gens.append(cusp_base + 1)   # comp-1 cusp copy
+        if k_cusp in aug2_set:
+            split_gens.append(cusp_base + 2)   # comp-2 cusp copy
+
+    return Augmentation(split_gens, tc_dga, aug1.grading_mod)

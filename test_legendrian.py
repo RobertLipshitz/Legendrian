@@ -8,8 +8,9 @@ Single:    pytest test_legendrian.py::TestClassicalInvariants::test_trefoil_tb
 """
 
 import copy
+import re
 from collections import Counter
-from itertools import combinations, product
+from itertools import combinations, permutations, product
 from math import gcd as _gcd
 
 import pytest
@@ -17,7 +18,7 @@ import pytest
 from legendrian import (
     Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS, _rank_f2,
     AugSearchLimitError, DEFAULT_AUG_SEARCH_LIMIT,
-    whitehead_double, twisted_2cable, two_copy, two_copy_shifted,
+    whitehead_double, twisted_2cable, two_copy, two_copy_shifted, split_augmentation,
 )
 
 
@@ -37,6 +38,69 @@ LINK_2 = [1, 3]
 # Hopf link: maslov=[1,0] gives grading [0,0,1,1]; has Z/3 augmentations
 HOPF = [2, 2]
 HOPF_MASLOV = [1, 0]
+
+# 3-copy of the unknot (3-component link), plat [2,4,3,3,4,2]
+THREE_COPY_UNKNOT = [2, 4, 3, 3, 4, 2]
+THREE_COPY_MASLOV = [0, 0, 0]
+
+
+def _is_valid_z2_aug(aug):
+    """Check that aug satisfies ε ∘ d = 0 over Z/2 on its DGA."""
+    s = set(aug.data)
+    for poly in aug.dga.differential:
+        if sum(1 for mono in poly if all(g in s for g in mono)) % 2 != 0:
+            return False
+    return True
+
+
+def _find_dga_bijection_z2(dga, target):
+    """Find a generator bijection making dga isomorphic to target over Z/2, or return None.
+
+    target: dict mapping gen index (1-based) -> frozenset of frozensets of gen indices.
+    Searches efficiently using differential structure (d=0 generators first).
+    """
+    our = {}
+    for i, monomials in enumerate(dga.differential):
+        counts = {}
+        for mono in monomials:
+            key = frozenset(mono)
+            counts[key] = (counts.get(key, 0) + 1) % 2
+        our[i + 1] = frozenset(k for k, v in counts.items() if v == 1)
+
+    our_F = sorted(g for g, d in our.items() if not d)
+    target_F = sorted(g for g, d in target.items() if not d)
+    our_F_set = set(our_F)
+
+    for f_perm in permutations(target_F):
+        sigma = {our_F[i]: f_perm[i] for i in range(len(our_F))}
+
+        # L generators: differential is a product of two F generators
+        our_L = [g for g, d in our.items()
+                 if d and all(all(j in our_F_set for j in m) for m in d)]
+        valid = True
+        for g in our_L:
+            mapped_d = frozenset(frozenset(sigma[j] for j in m) for m in our[g])
+            matches = [t for t, td in target.items() if td == mapped_d]
+            if len(matches) != 1:
+                valid = False
+                break
+            sigma[g] = matches[0]
+        if not valid:
+            continue
+
+        # Q generators: remaining; try all permutations
+        our_Q = [g for g in our if g not in sigma]
+        target_Q = [g for g in target if g not in sigma.values()]
+        for q_perm in permutations(target_Q):
+            s = dict(sigma)
+            for i, g in enumerate(our_Q):
+                s[g] = q_perm[i]
+            if all(
+                frozenset(frozenset(s[j] for j in m) for m in d) == target[s[g]]
+                for g, d in our.items()
+            ):
+                return s
+    return None
 
 
 def _ceksw_knot(k: int, l: int, m: int) -> 'Leg':
@@ -532,6 +596,84 @@ class TestZnLinkAugmentations:
         counts = Counter(frozenset(a.lin_hom.items()) for a in augs)
         assert counts[frozenset({0: 1, 1: 1}.items())] == 6
         assert counts[frozenset({0: 2, 1: 2}.items())] == 1
+
+    def test_three_copy_unknot_basic(self):
+        """3-copy of the unknot: 3 components, tb=-9, rot=(0,0,0)."""
+        lk = Leg(THREE_COPY_UNKNOT, maslov=THREE_COPY_MASLOV)
+        assert lk.num_components == 3
+        assert lk.tb == -9
+        assert lk.rot == (0, 0, 0)
+
+    def test_three_copy_unknot_dga_valid(self):
+        """DGA of the 3-copy of the unknot satisfies d^2=0 and has 9 generators."""
+        dga = Leg(THREE_COPY_UNKNOT, maslov=THREE_COPY_MASLOV).dga()
+        assert dga.check_d_squared()
+        total_gens = sum(len(s) for s in dga._gens_spaces)
+        assert total_gens == 9
+
+    @pytest.mark.parametrize("ring", ["Z2", "Z3", "Z5"])
+    def test_three_copy_unknot_unique_graded_aug(self, ring):
+        """3-copy of the unknot has exactly one Z-graded augmentation, with lin_hom {1:6, -1:3}."""
+        augs = Leg(THREE_COPY_UNKNOT, maslov=THREE_COPY_MASLOV).dga(ring).augmentations(grading_mod=0)
+        assert len(augs) == 1
+        assert augs[0].lin_hom == {1: 6, -1: 3}
+
+    def test_three_copy_unknot_aug_count(self):
+        """Normalized augmentation count for the 3-copy of the unknot is 2."""
+        assert Leg(THREE_COPY_UNKNOT, maslov=THREE_COPY_MASLOV).dga().aug_count() == 2
+
+    def test_three_copy_unknot_dga_isomorphic_z2(self):
+        """DGA of 3-copy of unknot is isomorphic (up to generator permutation) to the target over Z/2."""
+        dga = Leg(THREE_COPY_UNKNOT, maslov=THREE_COPY_MASLOV).dga()
+        target = {
+            1: frozenset([frozenset([8, 4]), frozenset([7, 6])]),
+            2: frozenset([frozenset([9, 5]), frozenset([4, 8])]),
+            3: frozenset([frozenset([5, 9]), frozenset([6, 7])]),
+            4: frozenset([frozenset([9, 6])]),
+            5: frozenset([frozenset([6, 8])]),
+            6: frozenset(),
+            7: frozenset([frozenset([8, 9])]),
+            8: frozenset(),
+            9: frozenset(),
+        }
+        assert _find_dga_bijection_z2(dga, target) is not None
+
+    def test_three_copy_unknot_dga_lambda_consistent(self):
+        """The bijection found over Z/2 extends consistently to the lambda labels."""
+        dga_z2 = Leg(THREE_COPY_UNKNOT, maslov=THREE_COPY_MASLOV).dga()
+        dga_lam = Leg(THREE_COPY_UNKNOT, maslov=THREE_COPY_MASLOV).dga('Zlambda')
+        target_z2 = {
+            1: frozenset([frozenset([8, 4]), frozenset([7, 6])]),
+            2: frozenset([frozenset([9, 5]), frozenset([4, 8])]),
+            3: frozenset([frozenset([5, 9]), frozenset([6, 7])]),
+            4: frozenset([frozenset([9, 6])]),
+            5: frozenset([frozenset([6, 8])]),
+            6: frozenset(),
+            7: frozenset([frozenset([8, 9])]),
+            8: frozenset(),
+            9: frozenset(),
+        }
+        # target lambda: a_j (j in {1,2,3}) has lambda_j (0-indexed: j-1)
+        target_lam = {1: 0, 2: 1, 3: 2}
+        sigma = _find_dga_bijection_z2(dga_z2, target_z2)
+        assert sigma is not None
+        # Extract which component each generator's lambda belongs to
+        our_lam = {}
+        for i, d in enumerate(dga_lam.differential):
+            if isinstance(d, dict):
+                for key in d:
+                    if isinstance(key, tuple) and isinstance(key[1], tuple) and key[1][0] == 'lambda_inv':
+                        our_lam[i + 1] = key[1][1]
+        # Check component mapping induced by sigma is a bijection
+        comp_map = {}
+        for g, our_c in our_lam.items():
+            target_c = target_lam.get(sigma[g])
+            if target_c is None:
+                assert False, f'sigma({g})={sigma[g]} has no lambda label in target'
+            if our_c in comp_map:
+                assert comp_map[our_c] == target_c, 'lambda component mapping is inconsistent'
+            comp_map[our_c] = target_c
+        assert len(comp_map) == 3 and set(comp_map.values()) == {0, 1, 2}
 
 
 # ---------------------------------------------------------------------------
@@ -2196,6 +2338,19 @@ def _all_atlas_knots():
             if Leg(b).num_components == 1]
 
 
+def _small_atlas_knots(max_crossings=9):
+    """Single-component atlas knots with crossing number at most max_crossings."""
+    result = []
+    for name, braids in ATLAS.items():
+        m = re.match(r'm?K(\d+)', name)
+        if m and int(m.group(1)) <= max_crossings:
+            for b in braids:
+                k = Leg(b)
+                if k.num_components == 1:
+                    result.append(k)
+    return result
+
+
 class TestConstructions:
 
     def test_atlas_num_components(self):
@@ -2236,3 +2391,128 @@ class TestConstructions:
         for fn in (whitehead_double, twisted_2cable, two_copy, two_copy_shifted):
             with pytest.raises(ValueError):
                 fn(lk)
+
+    # --- Ruling polynomial lower bounds (Ng) ---
+    # For K with rot=0 and R = ruling_invariant():
+    #   R(two_copy(K))         >= R^2 / z
+    #   R(two_copy_shifted(K)) >= R^2 / z + z
+    #   R(whitehead_double(K)) >= R^2 + 1
+    # (">=": difference has nonneg coefficients)
+
+    @staticmethod
+    def _poly_mul(p, q):
+        r = {}
+        for a, ca in p.items():
+            for b, cb in q.items():
+                r[a+b] = r.get(a+b, 0) + ca*cb
+        return r
+
+    @staticmethod
+    def _poly_geq(big, small):
+        return all(big.get(k, 0) >= v for k, v in small.items())
+
+    def test_ruling_lower_bound_two_copy(self):
+        for k in _small_atlas_knots(8):
+            if k.rot != 0:
+                continue
+            R = k.ruling_invariant()
+            if not R:
+                continue
+            R2z = {d-1: c for d, c in self._poly_mul(R, R).items()}  # R^2/z
+            assert self._poly_geq(two_copy(k).ruling_invariant(), R2z), k.name
+
+    def test_ruling_lower_bound_two_copy_shifted(self):
+        for k in _small_atlas_knots(8):
+            if k.rot != 0:
+                continue
+            R = k.ruling_invariant()
+            if not R:
+                continue
+            R2z = {d-1: c for d, c in self._poly_mul(R, R).items()}
+            bound = dict(R2z)
+            bound[1] = bound.get(1, 0) + 1  # add z
+            assert self._poly_geq(two_copy_shifted(k).ruling_invariant(), bound), k.name
+
+    def test_ruling_lower_bound_whitehead_double(self):
+        for k in _small_atlas_knots(8):
+            if k.rot != 0:
+                continue
+            R = k.ruling_invariant()
+            if not R:
+                continue
+            bound = self._poly_mul(R, R)
+            bound[0] = bound.get(0, 0) + 1  # add 1
+            assert self._poly_geq(whitehead_double(k).ruling_invariant(), bound), k.name
+
+    # --- LCH lower bound (Ng): for each Z-graded aug ε of K, split_augmentation(ε,ε)
+    # has lin_hom rank >= 2x K's rank at each grade.  Tested over all rot=0 atlas
+    # knots up to 8 crossings, capped at 10 augs per knot to bound runtime.
+
+    @staticmethod
+    def _lch_bound_knots():
+        return [k for k in _small_atlas_knots(8) if k.rot == 0]
+
+    def test_lch_lower_bound_two_copy(self):
+        for k in self._lch_bound_knots():
+            try:
+                augs = k.dga().augmentations(grading_mod=0)
+            except AugSearchLimitError:
+                continue
+            tc_dga = two_copy(k).dga()
+            for eps in augs[:10]:
+                s = split_augmentation(eps, eps)
+                for g, rank in eps.lin_hom.items():
+                    assert s.lin_hom.get(g, 0) >= 2 * rank, \
+                        f'{k.name}: two_copy split lin_hom[{g}]={s.lin_hom.get(g,0)} < 2*{rank}'
+
+    def test_lch_lower_bound_two_copy_shifted(self):
+        for k in self._lch_bound_knots():
+            try:
+                augs = k.dga().augmentations(grading_mod=0)
+            except AugSearchLimitError:
+                continue
+            tcs_dga = two_copy_shifted(k).dga()
+            for eps in augs[:10]:
+                s = split_augmentation(eps, eps, _tc_dga=tcs_dga)
+                for g, rank in eps.lin_hom.items():
+                    assert s.lin_hom.get(g, 0) >= 2 * rank, \
+                        f'{k.name}: two_copy_shifted split lin_hom[{g}]={s.lin_hom.get(g,0)} < 2*{rank}'
+
+    # --- split_augmentation produces genuine augmentations of two_copy(K)
+
+    def test_split_augmentation_graded(self):
+        """split_augmentation gives a valid Z-graded aug of two_copy(K) for knots with rot=0."""
+        # Each entry: (atlas name, list of (i,j) index pairs into augmentations list)
+        cases = [
+            # 2 augs: test all 4 pairs, including asymmetric ones
+            ('mK5_2', [(0, 0), (0, 1), (1, 0), (1, 1)]),
+            # 4 augs: varied pairs, not all the same
+            ('mK6_1', [(0, 1), (1, 0), (2, 3), (3, 0), (1, 3)]),
+            # 4 augs from a different 7-crossing knot
+            ('mK7_2', [(0, 1), (1, 2), (3, 0), (2, 3)]),
+            # 20 augs: sample from different parts of the list
+            ('mK6_2', [(0, 1), (5, 12), (19, 3), (11, 7), (8, 0)]),
+        ]
+        for name, pairs in cases:
+            K = Leg(ATLAS[name][0])
+            augs = K.dga().augmentations(grading_mod=0)
+            for i, j in pairs:
+                s = split_augmentation(augs[i], augs[j])
+                assert _is_valid_z2_aug(s), \
+                    f'{name}: graded split_augmentation invalid for pair ({i},{j})'
+
+    def test_split_augmentation_ungraded(self):
+        """split_augmentation gives a valid ungraded aug of two_copy(K)."""
+        cases = [
+            # K4_1: 48 ungraded augs; sample pairs with different augs
+            ('K4_1', [(0, 1), (1, 0), (5, 11), (23, 47), (47, 0)]),
+            # mK5_2: 384 ungraded augs
+            ('mK5_2', [(0, 1), (1, 0), (50, 200), (383, 10), (100, 250)]),
+        ]
+        for name, pairs in cases:
+            K = Leg(ATLAS[name][0])
+            augs = K.dga().augmentations(grading_mod=1)
+            for i, j in pairs:
+                s = split_augmentation(augs[i], augs[j])
+                assert _is_valid_z2_aug(s), \
+                    f'{name}: ungraded split_augmentation invalid for pair ({i},{j})'
