@@ -16,7 +16,7 @@ The atlas is kept separate from grid_atlas.py / ATLAS in legendrian.py because
 it uses different knot-naming conventions and is less established in the
 mathematical literature.
 
-Data files (in petkova_data/)
+Data files (in auxiliary_data/)
 ------------------------------
 layer1.csv  -- 2696 maximal-tb Legendrian representatives with actual grid
                diagrams (X/O permutations) and classical invariants.

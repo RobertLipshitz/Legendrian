@@ -9,8 +9,8 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (654 tests) |
-| `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/) |
+| `test_legendrian.py` | Test suite (2981 tests) |
+| `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
 | `auxiliary_data/layer{1,2,3}.csv` | Downloaded CSV files from the Petkova atlas |
@@ -112,27 +112,27 @@ Leg(([1, 0], [0, 1]))                 # from grid diagram (2-tuple of permutatio
 Leg([1, 3], maslov=[0, 0])            # 2-component link with explicit Maslov potential
 ```
 
-The optional `maslov` parameter is a list of integers, one per link component (ordered by first appearance from the top of the front diagram). Each value sets the Maslov potential of the lower strand of the topmost left cusp on that component. For knots the default is `[0]`; for links it is `[0, 0, …]`. Grading, tb, and ruling invariants for links require a Maslov potential.
+The optional `maslov` parameter is a list of integers, one per link component (ordered by first appearance from the top of the front diagram). Each value sets the Maslov potential of the lower strand of the topmost left cusp on that component. For knots the default is `[0]`; for links it is `[0, 0, …]`. Grading-dependent invariants for links depend on the choice of Maslov potential.
 
-**Classical invariants** (computed once, cached):
+**Classical invariants:**
 
 | Property | Type | Description |
 |----------|------|-------------|
 | `num_components` | `int` | Number of link components |
-| `strand_potentials` | `List[int]` | Maslov potential on braid strands (length `2 * num_cusps`) |
-| `grading` | `List[int]` | Maslov grading of generators |
 | `tb` | `int` | Thurston-Bennequin number |
 | `rot` | `int` (knots) / `Tuple[int,...]` (links) | Rotation number; returns `int` for knots, a per-component tuple for links |
-| `ruling_invariant(grading_mod=0)` | `Dict[int, int]` | Ruling polynomial; requires `grading_mod \| 2·rot_c` for each component (`grading_mod=0` needs `rot_c=0`; `grading_mod=1,2` always valid) |
 
-**DGA and augmentations:**
+**DGA, augmentations, and rulings:**
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `dga(ring=None)` | `DGA` | DGA over `ring`; defaults to `DEFAULT_GROUND_RING` (Z/2). Cached per ring. Links supported over Z/2 only. |
+| `strand_potentials` | `List[int]` | Maslov potential on braid strands (length `2 * num_cusps`) |
+| `grading` | `List[int]` | Maslov grading of generators |
+| `dga(ring=None)` | `DGA` | DGA over `ring`; defaults to `DEFAULT_GROUND_RING` (Z/2). Cached per ring. |
 | `augmentations(grading_mod, modulus)` | `List[Augmentation]` | Shorthand for `dga(Z/modulus).augmentations(grading_mod)`. All rings supported for links; Z/2 and Z/n require `grading_mod \| 2·rot_c`. |
-| `all_lin_hom(grading_mod, modulus, format)` | `List[Dict[int,int]]` or `List[str]` | Distinct Poincaré-Chekanov polynomials; `format=True` returns strings. Links over Z/2 require same grading condition. |
+| `all_lin_hom(grading_mod, modulus, as_str)` | `List[Dict[int,int]]` or `List[str]` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Links over Z/2 require same grading condition. |
 | `rulings(grading_mod)` | `List[List[int]]` | All graded rulings; cached per `grading_mod` |
+| `ruling_invariant(grading_mod=0)` | `Dict[int, int]` | Ruling polynomial; requires `grading_mod \| 2·rot_c` for each component (`grading_mod=0` needs `rot_c=0`; `grading_mod=1,2` always valid) |
 | `format_ruling_invariant(grading_mod=0)` | `str` | `ruling_invariant` as a polynomial string in z |
 
 **Visualization:**
@@ -158,9 +158,9 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 
 | Member | Description |
 |--------|-------------|
-| `differential` | Differential; format depends on ring. Lazy, cached. Supported for links over all rings. For Z[λ] and Z/n, kind `('lambda', c)` (0-indexed) marks the basepoint cusp of component c; Z/n coefficients are reduced mod n but λ_c terms remain symbolic. |
+| `differential` | Differential; format depends on ring. Lazy, cached. Supported for links over all rings. For Z[λ] and Z/n, kinds `('lambda', c)` and `('lambda_inv', c)` (0-indexed) mark basepoint-cusp λ_c and λ_c⁻¹ terms for component c; Z/n coefficients are reduced mod n but λ_c terms remain symbolic. |
 | `augmentations(grading_mod, lambda_values)` | All augmentations; cached by `(grading_mod, lambda_values)`. Links supported over all rings (Z/2 and Z/n require `grading_mod \| 2·rot_c`). For Z/n (n>2): default sends λ→−1 for knots; for links, searches over all units (Z/n)^× per component. Override via `lambda_values={comp: val, …}`. Each returned `Augmentation.data` includes `('lambda', c)` keys for Z/n links. |
-| `all_lin_hom(grading_mod, format)` | Distinct Poincaré-Chekanov polynomials; `format=True` returns strings. Cached. |
+| `all_lin_hom(grading_mod, as_str)` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Cached. |
 | `lin_hom_reps(grading_mod)` | `(poly, representative_augmentation)` pairs, one per distinct polynomial. |
 | `check_d_squared()` | Verify d²=0. Works for Z/2 and Z[λ₁,…,λₗ] including links. |
 | `aug_count(grading_mod=0)` | Normalized augmentation number \|ring\|^(−χ\*\_ρ/2) × \|Aug\_ρ\| (Z/2 and Z/p only). `grading_mod=0`: Z-graded (χ\*\_0 uses the shifted Euler characteristic of [NS06]); `grading_mod=ρ` odd: χ\*\_ρ = Σ\_{k=0}^{ρ−1}(−1)^k a\_k; `grading_mod=ρ` even, ρ>0: raises `NotImplementedError`. |
@@ -179,7 +179,7 @@ A single augmentation ε: (DGA generators) → (ground ring). Obtained via `DGA.
 | `lin_hom` | Poincaré-Chekanov polynomial `{grading: dim}`; cached |
 | `format_poincare()` | `lin_hom` formatted as a polynomial string in t |
 | `cohomology_basis` | Basis for linearized cohomology (Z/2 only); cached. Returns `List[List[List[int]]]`: outer list is one entry per grading space (highest grade first), middle list is the basis for that grade, inner list is the 1-indexed generator numbers whose F_2 coefficient is 1 in that basis vector. |
-| `double_products` | Cup-product table `(table, basis)` (Z/2 only); cached |
+| `double_products(return_dual_basis=False)` | Cup-product table `(table, co_basis)` on linearized cohomology (Z/2 only); see [CEKSW11]. `table[j][k]` is `'.'` (zero) or a list of positions into `co_basis` whose F₂ sum is the product; degree convention `|m₂(α,β)| = |α|+|β|+1`. Pass `return_dual_basis=True` to also get the cochain-cocycle reps used as m₂ inputs. Cached. |
 
 ### `GroundRing`
 
@@ -226,6 +226,33 @@ ATLAS['mK5_2']       # list of two braid words
 Prefix `m` = mirror, `K` = knot, `L` = link. Legendrian index is 0-based; omit when there is only one representative.
 
 Data sourced from the [Legendrian knot atlas](https://sites.math.duke.edu/~ng/atlas/).
+
+### Knot Grid Atlas
+
+`auxiliary_data/grid_atlas.py` provides XO grid-diagram representatives for Legendrian knots (the same data underlying `ATLAS`, but stored as raw grids rather than pre-computed braid words).
+
+```python
+from auxiliary_data.grid_atlas import GRID_ATLAS, minimize_generators
+from legendrian import Leg
+
+list(GRID_ATLAS)                   # all available names
+GRID_ATLAS['mK5_2']                # list of (X_perm, O_perm) pairs
+
+# Construct a Legendrian representative from a grid
+xp, op = GRID_ATLAS['mK5_2'][0]
+leg = Leg((xp, op))
+```
+
+`minimize_generators(xp, op)` searches all n² cyclic permutations of a grid (horizontal column-rotations × vertical row-shifts) and returns the one that produces the fewest DGA generators (`len(braid) + num_cusps`) from the tangle-to-plat algorithm. The generator count depends on the grid orientation, and the minimizing permutation can reduce it dramatically.
+
+```python
+xp, op = GRID_ATLAS['K7_1'][2]     # a grid with 98 generators as stored
+xp2, op2, ng = minimize_generators(xp, op)
+print(ng)                          # 26 — much smaller
+leg = Leg((xp2, op2))
+```
+
+Returns `(best_xp, best_op, num_generators)`.
 
 ### Link Grid Atlas
 
@@ -284,9 +311,10 @@ Module-level functions that build a new `Leg` from an existing one:
 | `twisted_2cable(leg)` | Legendrian twisted 2-cable of `leg` |
 | `two_copy(leg)` | Legendrian 2-copy (push-off): 2-component link of `leg` and its push-off; `maslov=[0,0]` |
 | `two_copy_shifted(leg)` | Same as `two_copy` but with `maslov=[1,0]` |
+| `split_augmentation(aug1, aug2)` | Given two Z/2 augmentations of a knot `K`, returns the induced split augmentation of `two_copy(K)`; pure comp-1 generators receive `aug1`'s values, pure comp-2 generators receive `aug2`'s values, mixed generators map to 0 |
 
 ```python
-from legendrian import Leg, whitehead_double, twisted_2cable, two_copy, two_copy_shifted
+from legendrian import Leg, whitehead_double, twisted_2cable, two_copy, two_copy_shifted, split_augmentation
 
 k = Leg('mK3_1')
 wd = whitehead_double(k)        # Leg('WhiteheadDouble(mK3_1)')
@@ -294,6 +322,11 @@ tc = twisted_2cable(k)          # Leg('Twisted2Cable(mK3_1)')
 lk = two_copy(k)                # 2-component link; lk(K, K') = tb(k)
 lk2 = two_copy_shifted(k)       # same link, maslov shifted by 1 on first component
 print(wd.tb, wd.rot)
+
+k4 = Leg('K4_1')
+aug1, aug2 = k4.dga().augmentations()
+s = split_augmentation(aug1, aug2)  # augmentation of two_copy(K4_1)
+print(s.lin_hom)                    # {1: 7, -1: 5}
 ```
 
 ## Examples
@@ -342,13 +375,14 @@ print(d.check_d_squared())
 
 ```python
 from legendrian import Leg
+from auxiliary_data.link_grid_atlas import LINK_GRID_ATLAS
 
 # 2-component link from the link atlas; maslov sets one potential per component
-lnk = Leg('L2a1.0', maslov=[0, 0])
+lnk = Leg(LINK_GRID_ATLAS['L2a1'][0], maslov=[0, 0])
 print(lnk.num_components)          # 2
 print(lnk.strand_potentials)       # Maslov potential on each braid strand
 print(lnk.grading)                 # generator gradings (depends on maslov choice)
-print(lnk.tb)                      # total writhe
+print(lnk.tb)                      # writhe minus number of right cusps
 print(lnk.rot)                     # tuple of per-component rotation numbers
 print(lnk.ruling_invariant())      # graded ruling polynomial
 
@@ -361,8 +395,8 @@ print(d.check_d_squared())         # True
 Shifting a component's seed by `k` shifts that component's crossing gradings by `k` for crossings between different components:
 
 ```python
-lnk0 = Leg('L2a1.0', maslov=[0, 0])
-lnk1 = Leg('L2a1.0', maslov=[0, 2])   # component 1 shifted by 2
+lnk0 = Leg(LINK_GRID_ATLAS['L2a1'][0], maslov=[0, 0])
+lnk1 = Leg(LINK_GRID_ATLAS['L2a1'][0], maslov=[0, 2])   # component 1 shifted by 2
 ```
 
 ### Multiple Legendrian reps
@@ -383,9 +417,10 @@ python3 -m pytest test_legendrian.py
 
 ## Dependencies
 
-- Python 3.8+
-- `sympy` (for Z[λ] polynomial arithmetic)
-- `matplotlib` (for `draw` and `export_svg`)
+- Python 3.10+
+- `numpy` (required for `draw`)
+- `matplotlib` (required for `draw`)
+- `scipy` (optional, for smooth-curve rendering in `draw`)
 
 ## Related Projects
 

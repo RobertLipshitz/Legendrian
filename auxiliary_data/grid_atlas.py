@@ -397,3 +397,32 @@ GRID_ATLAS = {
         ([3, 4, 5, 6, 7, 8, 0, 1, 2], [8, 0, 1, 2, 3, 4, 5, 6, 7]),
     ],
 }
+
+
+def minimize_generators(xp, op):
+    """Return the cyclic permutation of (xp, op) with the fewest DGA generators.
+
+    Searches all n² combinations of horizontal column-rotation and vertical
+    row-shift.  Returns (best_xp, best_op, num_generators).
+
+    A horizontal shift by h maps column j to column (j+h) % n.
+    A vertical shift by v maps row r to row (r+v) % n.
+    """
+    from legendrian import Leg  # local import avoids circular dependency
+
+    xp, op = tuple(xp), tuple(op)
+    n = len(xp)
+    best_xp, best_op, best_ng = xp, op, float('inf')
+
+    for h in range(n):
+        xh = tuple(xp[(j + h) % n] for j in range(n))
+        oh = tuple(op[(j + h) % n] for j in range(n))
+        for v in range(n):
+            xhv = tuple((x + v) % n for x in xh)
+            ohv = tuple((o + v) % n for o in oh)
+            leg = Leg((list(xhv), list(ohv)))
+            ng = len(leg.braid) + leg.num_cusps
+            if ng < best_ng:
+                best_ng, best_xp, best_op = ng, xhv, ohv
+
+    return list(best_xp), list(best_op), best_ng
