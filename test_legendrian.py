@@ -914,6 +914,88 @@ class TestRulings:
     def test_format_ruling_invariant_zero(self):
         assert Leg(ATLAS['K3_1'][0]).format_ruling_invariant(grading_mod=2) == '0'
 
+    # --- ruling_summary tests ---
+
+    def test_ruling_summary_path_equivalence(self):
+        """ruling_invariant gives the same result via summary path and fallback path."""
+        diagrams = [TREFOIL, FIG_EIGHT, M52_A, M52_B]
+        for braid in diagrams:
+            for m in [0, 1, 2, 3, 4]:
+                k_fallback = Leg(braid)
+                k_summary = Leg(braid)
+                k_summary.ruling_summary()   # prime summary cache
+                assert k_fallback.ruling_invariant(m) == k_summary.ruling_invariant(m), \
+                    f"mismatch for braid={braid}, grading_mod={m}"
+
+    def test_ruling_summary_link_path_equivalence(self):
+        """Summary and fallback paths agree for a link on valid grading_mod values."""
+        for m in [1, 2]:   # rot=(1,1) so grading_mod=0 is invalid; 2|2*1 so m=2 is valid
+            k_fallback = Leg(LINK_2, maslov=[0, 0])
+            k_summary = Leg(LINK_2, maslov=[0, 0])
+            k_summary.ruling_summary()
+            assert k_fallback.ruling_invariant(m) == k_summary.ruling_invariant(m), \
+                f"mismatch for LINK_2, grading_mod={m}"
+
+    def test_ruling_summary_sentinel(self):
+        """Trefoil has all switches at degree 0 -> single N=0 bucket."""
+        assert Leg(TREFOIL).ruling_summary() == {0: {0: 2, 2: 1}}
+
+    def test_ruling_summary_sentinel_invariant_unchanged(self):
+        """ruling_invariant is the same before and after ruling_summary for trefoil."""
+        for m in [0, 1, 2, 3]:
+            k1 = Leg(TREFOIL)
+            k2 = Leg(TREFOIL)
+            k2.ruling_summary()
+            assert k1.ruling_invariant(m) == k2.ruling_invariant(m)
+
+    def test_ruling_summary_multiple_buckets_sum_to_ungraded(self):
+        """For a knot with >= 2 N-buckets, the bucket polys sum to ruling_invariant(1)."""
+        # Find an atlas knot with > 1 bucket key; search 6-8 crossing knots.
+        found = None
+        for name, braids in ATLAS.items():
+            s = name.lstrip('m')[1:]
+            cx = int(s.split('_')[0].split('n')[0])
+            if cx < 6 or cx > 8:
+                continue
+            for b in braids:
+                k = Leg(b)
+                if k.rot != 0:
+                    continue
+                summary = k.ruling_summary()
+                if len(summary) >= 2:
+                    found = k
+                    break
+            if found is not None:
+                break
+        assert found is not None, "no atlas knot with >= 2 N-buckets found in 6-8 crossings"
+        summary = found.ruling_summary()
+        # Sum all bucket polynomials
+        total: Counter = Counter()
+        for poly in summary.values():
+            total.update(poly)
+        assert dict(total) == found.ruling_invariant(grading_mod=1)
+
+    def test_ruling_summary_out_of_domain_raises_z_graded(self):
+        """After ruling_summary(), ruling_invariant(0) raises for non-zero rot link."""
+        k = Leg(LINK_2, maslov=[0, 0])
+        k.ruling_summary()
+        with pytest.raises(ValueError):
+            k.ruling_invariant(grading_mod=0)
+
+    def test_ruling_summary_out_of_domain_raises_incompatible_mod(self):
+        """After ruling_summary(), ruling_invariant(3) raises for rot=(1,1) link (3 ∤ 2)."""
+        k = Leg(LINK_2, maslov=[0, 0])
+        k.ruling_summary()
+        with pytest.raises(ValueError):
+            k.ruling_invariant(grading_mod=3)
+
+    def test_ruling_summary_caching(self):
+        """ruling_summary() returns the same object on repeated calls."""
+        k = Leg(TREFOIL)
+        s1 = k.ruling_summary()
+        s2 = k.ruling_summary()
+        assert s1 is s2
+
 
 # ---------------------------------------------------------------------------
 # Section 8: check_d_squared

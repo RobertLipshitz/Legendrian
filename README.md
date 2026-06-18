@@ -41,6 +41,7 @@ d2.check_d_squared()
 print(k.ruling_invariant())             # Z-graded ruling polynomial as {degree: coeff}
 print(k.ruling_invariant(grading_mod=2))  # Z/2-graded ruling polynomial
 print(k.format_ruling_invariant())      # ruling polynomial as a string in z
+print(k.ruling_summary())              # all gradings at once: {N: {z_power: count}}
 ```
 
 ## Input Format
@@ -133,6 +134,7 @@ The optional `maslov` parameter is a list of integers, one per link component (o
 | `all_lin_hom(grading_mod, modulus, as_str)` | `List[Dict[int,int]]` or `List[str]` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Links over Z/2 require same grading condition. |
 | `rulings(grading_mod)` | `List[List[int]]` | All graded rulings; cached per `grading_mod` |
 | `ruling_invariant(grading_mod=0)` | `Dict[int, int]` | Ruling polynomial; requires `grading_mod \| 2·rot_c` for each component (`grading_mod=0` needs `rot_c=0`; `grading_mod=1,2` always valid) |
+| `ruling_summary()` | `Dict[int, Dict[int, int]]` | Compact summary of all graded ruling polynomials at once. Groups every normal ruling by `N(r) = gcd` of the Maslov degrees of its switched crossings (`N=0` if no switches or all degrees zero). Returns a dict `{N: {z_power: count}}`. A ruling is Z/n-graded iff `n \| N(r)`, so `ruling_invariant(n)` can be recovered by summing the buckets with `n \| N`. Caches the result; if this cache exists, `ruling_invariant` uses it instead of re-enumerating. |
 | `format_ruling_invariant(grading_mod=0)` | `str` | `ruling_invariant` as a polynomial string in z |
 
 **Visualization:**

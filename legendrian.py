@@ -110,8 +110,9 @@ __version__ = "0.3.0"
 
 import re
 from collections import Counter
-from functools import cached_property
+from functools import cached_property, reduce
 from itertools import combinations, product
+from math import gcd
 from typing import Any, ClassVar, Dict, Iterable, List, Literal, Optional, Tuple, Union, cast, overload
 
 
@@ -730,6 +731,7 @@ class Leg:
         assert self.num_cusps >= 1, f"num_cusps={self.num_cusps} is invalid"
         self._dga_cache: Dict[GroundRing, DGA] = {}
         self._rulings_cache: Dict[int, List[List[int]]] = {}
+        self._ruling_summary_cache: Optional[Dict[int, Dict[int, int]]] = None
         self._maslov_seeds: Optional[List[int]] = maslov
 
     def __repr__(self) -> str:
@@ -1242,9 +1244,47 @@ class Leg:
         return tuple(abs(t // 2) for t in totals)
 
     def ruling_invariant(self, grading_mod: int = 0) -> Dict[int, int]:
-        """Ruling polynomial as a dictionary mapping degree to coefficient. See [CP05], [Fu03]."""
+        """Ruling polynomial as a dict mapping z-power to coefficient. See [CP05], [Fu03].
+        If ruling_summary() has been computed, derives the answer from it (a
+        divisibility filter on N(r)); otherwise enumerates rulings directly.
+        Both paths raise ValueError for out-of-domain grading_mod."""
+        if self._ruling_summary_cache is not None:
+            self._check_grading_mod(grading_mod)
+            total: Counter = Counter()
+            for N, poly in self._ruling_summary_cache.items():
+                keep = (N == 0) if grading_mod == 0 else (N % grading_mod == 0)
+                if keep:
+                    total.update(poly)
+            return dict(total)
         c = self.num_cusps
         return dict(Counter(len(r) - c + 1 for r in self.rulings(grading_mod=grading_mod)))
+
+    def ruling_summary(self) -> Dict[int, Dict[int, int]]:
+        """
+        Compact summary of all graded ruling polynomials at once.
+
+        Enumerates every normal ruling once (rulings(grading_mod=1)) and groups
+        them by N(r) = gcd of the Maslov degrees of the switched crossings (gcd
+        of the empty set := 0). A ruling r is Z/n-graded iff n | N(r); since only
+        a few distinct N(r) occur, this is a compact form from which every graded
+        ruling polynomial is recovered (see ruling_invariant).
+
+        Returns a dict mapping each distinct N to a ruling polynomial
+        (z-power -> coefficient) counting just the rulings r with N(r) == N.
+        The key N == 0 collects rulings graded for every grading.
+
+        Bucket keys N are canonical only for rot = 0; for rot != 0 the derived
+        invariants are still correct on the valid grading domain (n | 2*rot_c).
+        """
+        if self._ruling_summary_cache is None:
+            gr = self.grading
+            c = self.num_cusps
+            buckets: Dict[int, Counter] = {}
+            for r in self.rulings(grading_mod=1):
+                N = reduce(gcd, (abs(gr[i - 1]) for i in r), 0)
+                buckets.setdefault(N, Counter())[len(r) - c + 1] += 1
+            self._ruling_summary_cache = {N: dict(cnt) for N, cnt in buckets.items()}
+        return self._ruling_summary_cache
 
     # --- DGA access ---
 
@@ -1336,6 +1376,21 @@ class Leg:
                       f"{len(current)} candidate(s)")
         return current
 
+    def _check_grading_mod(self, grading_mod: int) -> None:
+        """Raise ValueError if grading_mod is out of domain for this diagram.
+        Z-graded (0) requires rot_c = 0; Z/n-graded requires n | 2*rot_c."""
+        rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
+        if grading_mod == 0:
+            if any(r != 0 for r in rots):
+                raise ValueError(
+                    f"Z-graded rulings require rot = 0 for each component; got rot={self.rot}"
+                )
+        elif any(2 * r % grading_mod != 0 for r in rots):
+            raise ValueError(
+                f"Z/{grading_mod}-graded rulings require grading_mod | 2*rot_c "
+                f"for each component; got rot={self.rot}"
+            )
+
     def rulings(
         self,
         grading_mod: int = 0,
@@ -1348,17 +1403,7 @@ class Leg:
         Requires grading_mod | 2*rot_c for every component c (grading_mod=0
         requires rot_c = 0); raises ValueError otherwise.
         """
-        rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
-        if grading_mod == 0:
-            if any(r != 0 for r in rots):
-                raise ValueError(
-                    f"Z-graded rulings require rot = 0 for each component; got rot={self.rot}"
-                )
-        elif any(2 * r % grading_mod != 0 for r in rots):
-            raise ValueError(
-                f"Z/{grading_mod}-graded rulings require grading_mod | 2*rot_c "
-                f"for each component; got rot={self.rot}"
-            )
+        self._check_grading_mod(grading_mod)
         if grading_mod not in self._rulings_cache:
             b = self.braid
             n = len(b)
