@@ -20,6 +20,7 @@ from legendrian import (
     AugSearchLimitError, DEFAULT_AUG_SEARCH_LIMIT,
     whitehead_double, twisted_2cable, two_copy, two_copy_shifted, split_augmentation,
 )
+from auxiliary_data.grid_atlas import GRID_ATLAS, minimize_generators
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +390,100 @@ class TestLinearizedHomology:
 
     def test_all_lin_hom_as_str_m52a(self):
         assert Leg(M52_A).all_lin_hom(as_str=True) == ['t^2 + t^1 + t^-2']
+
+
+# ---------------------------------------------------------------------------
+# Section 4a: lin_hom_summary
+# ---------------------------------------------------------------------------
+
+class TestLinHomSummary:
+
+    def test_lin_hom_summary_path_equivalence(self):
+        """all_lin_hom gives the same result via summary path and fallback path."""
+        diagrams = [TREFOIL, FIG_EIGHT, M52_A, M52_B, 'mK8_21']
+        for braid in diagrams:
+            for m in [0, 1, 2, 3, 4]:
+                d_fallback = Leg(braid).dga('Z2')
+                d_summary = Leg(braid).dga('Z2')
+                d_summary.lin_hom_summary()   # prime summary cache
+                expected = {frozenset(p.items()) for p in d_fallback.all_lin_hom(m)}
+                actual = {frozenset(p.items()) for p in d_summary.all_lin_hom(m)}
+                assert expected == actual, f"mismatch for braid={braid}, grading_mod={m}"
+
+    def test_lin_hom_summary_path_equivalence_zp(self):
+        """d_fallback and d_summary are identically constructed; only d_summary
+        calls lin_hom_summary() first. That populates _lin_hom_summary_cache,
+        which makes its later all_lin_hom(m) calls reconstruct the answer by
+        coarsening the cached primitive buckets, while d_fallback's all_lin_hom(m)
+        (no cache) computes fresh from augmentations(grading_mod=m) each time.
+        Checks the two code paths agree, over a non-Z/2 ring.
+        """
+        d_fallback = Leg(M52_A).dga('Z3')
+        d_summary = Leg(M52_A).dga('Z3')
+        d_summary.lin_hom_summary()
+        for m in [0, 1, 2]:
+            expected = {frozenset(p.items()) for p in d_fallback.all_lin_hom(m)}
+            actual = {frozenset(p.items()) for p in d_summary.all_lin_hom(m)}
+            assert expected == actual, f"mismatch for M52_A over Z3, grading_mod={m}"
+
+    def test_lin_hom_summary_m9_47_structure(self):
+        """m(9_47) (atlas ¶164-169): primitive_0 is the single rank-7 Z-graded
+        homology; primitive_1 is only the rank-3 homology, since the rank-7
+        homology coarsens from the finer m=0 bucket (the coincidence clause).
+
+        Uses the grid-atlas-optimized front (19 generators) rather than the
+        ATLAS braid word (29 generators) for the same knot (tb=-7, rot=0):
+        lin_hom_summary() needs the full *ungraded* augmentation set, and the
+        braid word's residual search space makes that ~350x slower (218s vs
+        0.6s) than the optimized front -- see minimize_generators.
+        """
+        xp, op = GRID_ATLAS['mK9_47'][0]
+        best_xp, best_op, _ = minimize_generators(xp, op)
+        leg = Leg((best_xp, best_op))
+        assert (leg.tb, leg.rot) == (-7, 0)
+        dga = leg.dga('Z2')
+        summary = dga.lin_hom_summary()
+        assert set(summary.keys()) == {0, 1}
+        assert [poly for poly, _ in summary[0]] == [{-1: 3, 1: 4}]
+        assert [poly for poly, _ in summary[1]] == [{0: 3}]
+        recovered = {frozenset(p.items()) for p in dga.all_lin_hom(1)}
+        assert recovered == {frozenset({0: 7}.items()), frozenset({0: 3}.items())}
+
+    def test_lin_hom_summary_sentinel(self):
+        """Trefoil: every augmentation is Z-graded -> summary has a single m=0
+        bucket, and all_lin_hom(k) is the coarsen-image of it, whether or not
+        the summary is precomputed."""
+        d_summary = Leg(TREFOIL).dga('Z2')
+        summary = d_summary.lin_hom_summary()
+        assert set(summary.keys()) == {0}
+        assert [poly for poly, _ in summary[0]] == [{1: 1, 0: 2}]
+
+        expected = {1: {0: 3}, 2: {1: 1, 0: 2}, 3: {1: 1, 0: 2}}
+        for k, exp in expected.items():
+            d_fresh = Leg(TREFOIL).dga('Z2')
+            assert d_fresh.all_lin_hom(k) == [exp]
+            assert d_summary.all_lin_hom(k) == [exp]
+
+    def test_lin_hom_summary_out_of_domain_raises_z_graded(self):
+        """After lin_hom_summary(), all_lin_hom(0) raises for non-zero rot link."""
+        dga = Leg(LINK_2, maslov=[0, 0]).dga('Z2')
+        dga.lin_hom_summary()
+        with pytest.raises(ValueError):
+            dga.all_lin_hom(grading_mod=0)
+
+    def test_lin_hom_summary_out_of_domain_raises_incompatible_mod(self):
+        """After lin_hom_summary(), all_lin_hom(3) raises for rot=(1,1) link (3 ∤ 2)."""
+        dga = Leg(LINK_2, maslov=[0, 0]).dga('Z2')
+        dga.lin_hom_summary()
+        with pytest.raises(ValueError):
+            dga.all_lin_hom(grading_mod=3)
+
+    def test_lin_hom_summary_caching(self):
+        """lin_hom_summary() returns the same object on repeated calls."""
+        dga = Leg(TREFOIL).dga('Z2')
+        s1 = dga.lin_hom_summary()
+        s2 = dga.lin_hom_summary()
+        assert s1 is s2
 
 
 # ---------------------------------------------------------------------------
@@ -1601,7 +1696,7 @@ _POLY_EXPECTED = {
     'K6_1': ({0: 1}, {0: 1, 2: 3, 4: 1}),
     'mK6_1.0': ({0: 1}, {0: 1, 2: 1}),
     'mK6_1.1': ({0: 1}, {0: 1, 2: 1}),
-    'K6_2': ({}, {2: 1}),
+    'K6_2.0': ({}, {2: 1}),
     'mK6_2': ({0: 2, 2: 1}, {0: 2, 2: 3, 4: 1}),
     'mK7_1': ({0: 4, 2: 10, 4: 6, 6: 1}, {0: 4, 2: 10, 4: 6, 6: 1}),
     'mK7_2.0': ({0: 1, 2: 1}, {0: 1, 2: 1}),
@@ -1643,8 +1738,7 @@ _POLY_EXPECTED = {
     'K10_124': ({0: 7, 2: 21, 4: 21, 6: 8, 8: 1}, {0: 7, 2: 21, 4: 21, 6: 8, 8: 1}),
     'K10_128.0': ({0: 2, 2: 6, 4: 5, 6: 1}, {0: 2, 2: 6, 4: 5, 6: 1}),
     'K10_128.1': ({0: 2, 2: 6, 4: 5, 6: 1}, {0: 2, 2: 6, 4: 5, 6: 1}),
-    'K10_132.0': ({}, {}),
-    'K10_132.1': ({}, {}),
+    'K10_132': ({}, {1: 5, 3: 10, 5: 6, 7: 1}),
     'K10_136.0': ({0: 1, 2: 1}, {0: 1, 2: 3, 4: 4, 6: 1}),
     'K10_136.1': ({0: 1, 2: 1}, {0: 1, 2: 3, 4: 4, 6: 1}),
     'K10_136.2': ({0: 1, 2: 1}, {0: 1, 2: 3, 4: 4, 6: 1}),
@@ -1654,27 +1748,27 @@ _POLY_EXPECTED = {
     'mK10_140.1': ({0: 1}, {0: 1}),
     'K10_142.0': ({0: 1, 2: 6, 4: 5, 6: 1}, {0: 1, 2: 6, 4: 5, 6: 1}),
     'K10_142.1': ({0: 1, 2: 6, 4: 5, 6: 1}, {0: 1, 2: 6, 4: 5, 6: 1}),
-    'mK10_145': ({0: 2, 2: 4, 4: 1}, {0: 2, 2: 4, 4: 1}),
+    'mK10_145.0': ({0: 2, 2: 4, 4: 1}, {0: 2, 2: 4, 4: 1}),
     'K10_160.0': ({0: 1, 2: 3, 4: 1}, {0: 1, 2: 4, 4: 4, 6: 1}),
     'K10_160.1': ({0: 1, 2: 3, 4: 1}, {0: 1, 2: 4, 4: 4, 6: 1}),
-    'mK10_161': ({0: 3, 2: 9, 4: 6, 6: 1}, {0: 3, 2: 9, 4: 6, 6: 1}),
+    'mK10_161.0': ({0: 3, 2: 9, 4: 6, 6: 1}, {0: 3, 2: 9, 4: 6, 6: 1}),
     'K3_1': ({}, {1: 1}),
-    'K5_1': ({}, {1: 1}),
+    'K5_1.0': ({}, {1: 1}),
     'K5_2': ({}, {1: 2, 3: 1}),
-    'K6_3': ({}, {1: 1, 3: 1}),
-    'K7_1': ({}, {1: 1}),
+    'K6_3.0': ({}, {1: 1, 3: 1}),
+    'K7_1.0': ({}, {1: 1}),
     'K7_2': ({}, {1: 3, 3: 4, 5: 1}),
-    'K7_5': ({}, {1: 1, 3: 1}),
-    'K7_6': ({}, {1: 1, 3: 1}),
-    'K7_7': ({}, {3: 1}),
+    'K7_5.0': ({}, {1: 1, 3: 1}),
+    'K7_6.0': ({}, {1: 1, 3: 1}),
+    'K7_7.0': ({}, {3: 1}),
     'K8_20': ({}, {1: 3, 3: 4, 5: 1}),
-    'K9_44': ({}, {3: 3, 5: 1, 1: 1}),
-    'K9_45': ({}, {1: 2, 3: 3, 5: 1}),
+    'K9_44.0': ({}, {3: 3, 5: 1, 1: 1}),
+    'K9_45.0': ({}, {1: 2, 3: 3, 5: 1}),
     'K9_47': ({}, {3: 2, 5: 1}),
     'K10_140': ({}, {1: 4, 3: 10, 5: 6, 7: 1}),
     'K10_145': ({}, {1: 5, 3: 10, 5: 6, 7: 1}),
-    'K10_161': ({}, {1: 3, 3: 4, 5: 1}),
-    'mK7_3': ({}, {1: 2, 3: 1}),
+    'K10_161.0': ({}, {1: 3, 3: 4, 5: 1}),
+    'mK7_3.0': ({}, {1: 2, 3: 1}),
     'mK7_4': ({}, {1: 4, 3: 4, 5: 1}),
     'mK8_19': ({}, {}),
     'mK8_20': ({}, {1: 1}),
@@ -1683,9 +1777,9 @@ _POLY_EXPECTED = {
     'mK9_49': ({}, {1: 4, 3: 3}),
     'mK10_124': ({}, {}),
     'mK10_128': ({}, {}),
-    'mK10_132': ({}, {}),
+    'mK10_132.0': ({}, {}),
     'mK10_136': ({}, {}),
-    'mK10_139': ({}, {1: 2, 3: 1}),
+    'mK10_139.0': ({}, {1: 2, 3: 1}),
     'mK10_142': ({}, {1: 2}),
     'mK10_160': ({}, {1: 2}),
 }

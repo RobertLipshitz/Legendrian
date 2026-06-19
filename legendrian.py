@@ -588,7 +588,11 @@ def _lin_diff_mat_zp(domain, rng, zn_d, augm_dict, p):
     mat = [[0] * len(domain) for _ in range(len(rng))]
     for col, gen_d in enumerate(domain):
         for (word, kind), coeff in zn_d[gen_d - 1].items():
-            lam_factor = augm_dict.get(kind, 1) if isinstance(kind, tuple) else 1
+            if isinstance(kind, tuple):
+                lam_val = augm_dict.get(('lambda', kind[1]), 1)
+                lam_factor = lam_val if kind[0] == 'lambda' else pow(lam_val, -1, p)
+            else:
+                lam_factor = 1
             for pos, a in enumerate(word):
                 if a in rng_idx:
                     prod = (coeff * lam_factor) % p
@@ -597,6 +601,49 @@ def _lin_diff_mat_zp(domain, rng, zn_d, augm_dict, p):
                             prod = (prod * augm_dict.get(b_gen, 0)) % p
                     mat[rng_idx[a]][col] = (mat[rng_idx[a]][col] + prod) % p
     return mat
+
+
+def _lch_divides(m: int, M: int) -> bool:
+    """True iff an aug with maximal grading modulus M is m-graded.
+    m=0 (Z-graded) only holds when M=0; otherwise M=0 (universally graded)
+    or m | M."""
+    if m == 0:
+        return M == 0
+    return M == 0 or M % m == 0
+
+
+def _lch_coarsen(poly: Dict[int, int], m: int) -> Dict[int, int]:
+    """Image of a Poincaré polynomial under the ring map Z[Z/M] -> Z[Z/m] (m | M).
+    Exponents are reduced mod m; dimensions in the same target grade are summed.
+    m=0 is the identity (source must already live in Z[Z])."""
+    if m == 0:
+        return dict(poly)
+    out: Dict[int, int] = {}
+    for e, dim in poly.items():
+        out[e % m] = out.get(e % m, 0) + dim
+    return out
+
+
+def _format_poincare(poly: Dict[int, int]) -> str:
+    """Format a Poincaré polynomial dict {degree: dim} as a string in t."""
+    if not poly:
+        return "0"
+    terms = []
+    for g in sorted(poly, reverse=True):
+        d = poly[g]
+        terms.append(f"t^{g}" if d == 1 else f"{d}*t^{g}")
+    return " + ".join(terms)
+
+
+def _format_ruling(poly: Dict[int, int]) -> str:
+    """Format a ruling polynomial dict {z-power: coeff} as a string in z."""
+    if not poly:
+        return "0"
+    terms = []
+    for power in sorted(poly, reverse=True):
+        c = poly[power]
+        terms.append(f"z^{power}" if c == 1 else f"{c}*z^{power}")
+    return " + ".join(terms)
 
 
 # ============================================================
@@ -1259,7 +1306,7 @@ class Leg:
         c = self.num_cusps
         return dict(Counter(len(r) - c + 1 for r in self.rulings(grading_mod=grading_mod)))
 
-    def ruling_summary(self) -> Dict[int, Dict[int, int]]:
+    def ruling_summary(self, format: bool = False):
         """
         Compact summary of all graded ruling polynomials at once.
 
@@ -1270,8 +1317,9 @@ class Leg:
         ruling polynomial is recovered (see ruling_invariant).
 
         Returns a dict mapping each distinct N to a ruling polynomial
-        (z-power -> coefficient) counting just the rulings r with N(r) == N.
-        The key N == 0 collects rulings graded for every grading.
+        (z-power -> coefficient) counting just the rulings r with N(r) == N,
+        or to that polynomial's string form in z if format=True. The key
+        N == 0 collects rulings graded for every grading.
 
         Bucket keys N are canonical only for rot = 0; for rot != 0 the derived
         invariants are still correct on the valid grading domain (n | 2*rot_c).
@@ -1284,6 +1332,8 @@ class Leg:
                 N = reduce(gcd, (abs(gr[i - 1]) for i in r), 0)
                 buckets.setdefault(N, Counter())[len(r) - c + 1] += 1
             self._ruling_summary_cache = {N: dict(cnt) for N, cnt in buckets.items()}
+        if format:
+            return {N: _format_ruling(poly) for N, poly in self._ruling_summary_cache.items()}
         return self._ruling_summary_cache
 
     # --- DGA access ---
@@ -1461,14 +1511,7 @@ class Leg:
 
     def format_ruling_invariant(self, grading_mod: int = 0) -> str:
         """Format self.ruling_invariant as a polynomial string in z."""
-        d = self.ruling_invariant(grading_mod)
-        if not d:
-            return "0"
-        terms = []
-        for power in sorted(d, reverse=True):
-            c = d[power]
-            terms.append(f"z^{power}" if c == 1 else f"{c}*z^{power}")
-        return " + ".join(terms)
+        return _format_ruling(self.ruling_invariant(grading_mod))
 
     def all_lin_hom(
         self,
@@ -1847,6 +1890,7 @@ class DGA:
         self._differential = None
         self._augmentations_cache: Dict[tuple, List['Augmentation']] = {}
         self._lin_hom_cache: Dict[int, List[Tuple[Dict[int, int], 'Augmentation']]] = {}
+        self._lin_hom_summary_cache: Optional[Dict[int, List[Tuple[Dict[int, int], 'Augmentation']]]] = None
 
     def __repr__(self) -> str:
         return f'DGA({self.leg!r}, ring={self.ring!r})'
@@ -2569,6 +2613,65 @@ class DGA:
                     result[j] = dim
             return result
 
+    def lin_hom_summary(self, format: bool = False):
+        """
+        Compact summary of all m-graded linearized-homology collections at once.
+
+        Enumerates every augmentation once (augmentations(grading_mod=1)) and, for
+        each, computes its maximal grading modulus M(ε) = gcd of the grading-domain
+        modulus G and the absolute degrees of the generators on which ε is nonzero,
+        together with its M(ε)-graded Poincaré-Chekanov polynomial.
+
+        Returns a dict mapping each modulus m to the list of (poly, rep_aug) pairs
+        for the *primitive* m-graded homologies: those realized by an aug with
+        M(ε) == m and not coinciding, as an element of Z[Z/m], with the image of a
+        strictly finer aug's homology. If format=True, returns {m: [poly_str, ...]}
+        instead, formatting each poly as a string in t and dropping the rep_aug.
+        The full m-graded collection is recovered by all_lin_hom(m) (union over
+        buckets M' with m | M' of coarsen(·, m)). Not supported over Z[λ];
+        homology dims require a prime field.
+        """
+        if self.ring == GroundRing.ZLAMBDA:
+            raise NotImplementedError('lin_hom_summary not implemented over Z[λ]')
+        if self._lin_hom_summary_cache is None:
+            gr = self.leg.grading
+            rots = self.leg.rot if isinstance(self.leg.rot, tuple) else (self.leg.rot,)
+            G = reduce(gcd, (2 * r for r in rots), 0)
+            modulus = self.ring.modulus
+
+            records = []  # (M, poly_fine, rep_aug)
+            for eps in self.augmentations(grading_mod=1):
+                if modulus == 2:
+                    support = list(eps.data)
+                else:
+                    support = [k for k, v in eps.data.items()
+                               if isinstance(k, int) and v % modulus != 0]
+                M = reduce(gcd, (abs(gr[g - 1]) for g in support), G)
+                poly_fine = self._lin_hom_as_dict(eps, M)
+                records.append((M, poly_fine, eps))
+
+            summary: Dict[int, List[Tuple[Dict[int, int], 'Augmentation']]] = {}
+            for m in sorted({M for M, _, _ in records}):
+                chosen: Dict[frozenset, Tuple[Dict[int, int], 'Augmentation']] = {}
+                finer: set = set()
+                for M, poly, eps in records:
+                    if not _lch_divides(m, M):
+                        continue
+                    q = _lch_coarsen(poly, m)
+                    key = frozenset(q.items())
+                    chosen.setdefault(key, (q, eps))
+                    if M != m:
+                        finer.add(key)
+                primitive = [chosen[k] for k in chosen if k not in finer]
+                if primitive:
+                    primitive.sort(key=lambda pr: sorted(pr[0].items()))
+                    summary[m] = primitive
+            self._lin_hom_summary_cache = summary
+        if format:
+            return {m: [_format_poincare(poly) for poly, _ in pairs]
+                    for m, pairs in self._lin_hom_summary_cache.items()}
+        return self._lin_hom_summary_cache
+
     def all_lin_hom(self, grading_mod: int = 0, as_str: bool = False):
         """
         Set of distinct Poincaré-Chekanov polynomials over all augmentations.
@@ -2578,19 +2681,35 @@ class DGA:
         if self.ring == GroundRing.ZLAMBDA:
             raise NotImplementedError('all_lin_hom not implemented over Z[λ]')
         if grading_mod not in self._lin_hom_cache:
-            augms = self.augmentations(grading_mod=grading_mod)
-            seen, results = set(), []
-            for augm_obj in augms:
-                poly = self._lin_hom_as_dict(augm_obj, grading_mod)
-                key = frozenset(poly.items())
-                if key not in seen:
-                    seen.add(key)
-                    results.append((poly, augm_obj))
-            results.sort(key=lambda pair: sorted(pair[0].items()))
-            self._lin_hom_cache[grading_mod] = results
+            if self._lin_hom_summary_cache is not None:
+                self.leg._check_grading_mod(grading_mod)
+                seen: set = set()
+                results: List[Tuple[Dict[int, int], 'Augmentation']] = []
+                for M, prims in self._lin_hom_summary_cache.items():
+                    if not _lch_divides(grading_mod, M):
+                        continue
+                    for poly, rep in prims:
+                        q = _lch_coarsen(poly, grading_mod)
+                        key = frozenset(q.items())
+                        if key not in seen:
+                            seen.add(key)
+                            results.append((q, rep))
+                results.sort(key=lambda pair: sorted(pair[0].items()))
+                self._lin_hom_cache[grading_mod] = results
+            else:
+                augms = self.augmentations(grading_mod=grading_mod)
+                seen2, results2 = set(), []
+                for augm_obj in augms:
+                    poly = self._lin_hom_as_dict(augm_obj, grading_mod)
+                    key = frozenset(poly.items())
+                    if key not in seen2:
+                        seen2.add(key)
+                        results2.append((poly, augm_obj))
+                results2.sort(key=lambda pair: sorted(pair[0].items()))
+                self._lin_hom_cache[grading_mod] = results2
         pairs = self._lin_hom_cache[grading_mod]
         if as_str:
-            return [augm.format_poincare() for _, augm in pairs]
+            return [_format_poincare(poly) for poly, _ in pairs]
         return [poly for poly, _ in pairs]
 
     def lin_hom_reps(self, grading_mod: int = 0) -> List[Tuple[Dict[int, int], 'Augmentation']]:
@@ -2738,14 +2857,7 @@ class Augmentation:
 
     def format_poincare(self) -> str:
         """Format self.lin_hom as a Poincaré polynomial string in t."""
-        poly = self.lin_hom
-        if not poly:
-            return "0"
-        terms = []
-        for g in sorted(poly, reverse=True):
-            d = poly[g]
-            terms.append(f"t^{g}" if d == 1 else f"{d}*t^{g}")
-        return " + ".join(terms)
+        return _format_poincare(self.lin_hom)
 
     @cached_property
     def cohomology_basis(self):
@@ -2932,7 +3044,13 @@ ATLAS: Dict[str, List[List[int]]] = {
         [4, 5, 3, 5, 6, 7, 3, 4, 2, 1, 3, 2, 5, 6, 2, 4, 6],
         [2, 3, 1, 3, 1, 2, 2, 1, 3, 2, 2],
     ],
-    'K6_2': [[4, 5, 5, 3, 4, 4, 3, 2, 1, 5, 3, 1, 1, 2, 5, 4]],
+    'K6_2': [
+        [2, 1, 1, 3, 2, 2, 1, 3, 1, 2, 2],
+        [4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 1, 1, 7, 6, 5, 4, 3, 9, 3, 2, 1, 5, 7, 2, 3, 7,
+         6, 5, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8,
+         7, 6, 7, 8],
+        [6, 5, 5, 4, 3, 2, 1, 7, 6, 6, 5, 4, 3, 2, 2, 4, 6],
+    ],
     'mK6_2': [[4, 5, 3, 3, 5, 3, 2, 1, 4, 1, 3, 4, 3, 2]],
     'mK7_1': [[2, 3, 1, 1, 3, 1, 1, 1, 1, 3, 2]],
     'mK7_2': [
@@ -2966,8 +3084,10 @@ ATLAS: Dict[str, List[List[int]]] = {
     ],
     'K8_19': [[4, 5, 2, 1, 3, 2, 1, 5, 2, 4, 1, 5, 2, 1, 2, 3, 1, 2, 5, 4]],
     'K8_21': [
-        [4, 5, 5, 3, 2, 1, 4, 3, 4, 1, 3, 2, 4, 2],
-        [4, 5, 3, 5, 2, 1, 4, 3, 4, 1, 3, 4, 5, 1, 2, 3, 5, 4],
+        [4, 3, 3, 2, 1, 5, 4, 3, 1, 4, 3, 2, 4, 2],
+        [4, 3, 3, 2, 1, 5, 4, 1, 3, 2, 4, 3, 2, 5, 3, 2, 3, 4],
+        [4, 3, 8, 7, 6, 5, 4, 3, 3, 2, 1, 7, 4, 6, 9, 1, 3, 7, 4, 5, 7, 6, 5, 4, 3, 2, 1,
+         8, 7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8],
     ],
     'mK8_21': [[4, 5, 3, 2, 1, 5, 1, 3, 4, 1, 2, 4, 3, 5, 4, 2]],
     'K9_42': [[4, 5, 3, 2, 5, 1, 4, 3, 4, 3, 1, 4, 3, 4, 1, 2]],
@@ -3000,8 +3120,8 @@ ATLAS: Dict[str, List[List[int]]] = {
          8, 1, 2, 5, 4],
     ],
     'K10_132': [
-        [6, 7, 4, 3, 7, 5, 3, 6, 4, 2, 5, 1, 3, 2, 5, 2, 4, 6, 2],
-        [4, 5, 3, 5, 3, 2, 4, 1, 3, 2, 4, 2, 5, 1, 3, 2, 4, 4, 3, 5, 4, 2],
+        [4, 3, 6, 5, 4, 3, 3, 4, 3, 4, 7, 3, 2, 1, 6, 4, 1, 3, 4, 5, 5, 4, 3, 2, 1, 6, 5,
+         4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6],
     ],
     'K10_136': [
         [4, 5, 5, 6, 7, 3, 4, 2, 1, 5, 3, 2, 4, 7, 6, 3, 2, 3, 5, 2, 6, 3, 2, 5, 4],
@@ -3022,54 +3142,124 @@ ATLAS: Dict[str, List[List[int]]] = {
          8, 3, 2, 7, 6],
         [4, 5, 3, 5, 2, 1, 4, 3, 4, 1, 3, 2, 5, 1, 2, 4, 5, 1, 4, 3, 5, 4, 1, 2],
     ],
-    'mK10_145': [[2, 3, 4, 5, 1, 3, 4, 5, 1, 4, 2, 3, 3, 4, 2, 5, 3, 1, 1, 2, 5, 4]],
+    'mK10_145': [
+        [2, 1, 4, 3, 2, 1, 1, 5, 1, 2, 4, 3, 3, 2, 4, 1, 3, 5, 3, 2, 1, 4, 3, 2, 3, 4],
+        [2, 1, 8, 7, 6, 5, 5, 4, 3, 2, 1, 7, 9, 6, 5, 4, 3, 2, 8, 7, 6, 5, 4, 3, 1, 3, 9,
+         4, 7, 2, 6, 8, 4],
+        [2, 1, 4, 3, 2, 1, 8, 7, 7, 6, 5, 4, 2, 5, 9, 4, 3, 5, 2, 4, 6, 3, 5, 7, 7, 6, 5,
+         4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8],
+    ],
     'K10_160': [
         [6, 7, 5, 7, 4, 6, 3, 5, 2, 1, 3, 2, 4, 3, 6, 1, 5, 3, 6, 5, 1, 2, 6, 5, 4],
         [6, 7, 7, 5, 8, 9, 4, 3, 2, 6, 7, 5, 3, 6, 2, 9, 1, 3, 4, 7, 2, 3, 5, 1, 2,
          6, 5, 4, 9, 8],
     ],
-    'mK10_161': [[2, 3, 4, 5, 1, 3, 4, 5, 1, 4, 2, 3, 5, 1, 3, 2, 4, 5, 1, 3, 1, 2, 5, 4]],
+    'mK10_161': [
+        [2, 1, 4, 3, 2, 1, 1, 5, 1, 2, 4, 3, 1, 5, 3, 2, 4, 1, 3, 5, 3, 2, 1, 4, 3, 2, 3, 4],
+        [2, 1, 6, 5, 8, 7, 6, 5, 5, 4, 3, 2, 1, 9, 6, 5, 4, 3, 2, 8, 7, 6, 5, 4, 3, 1, 3,
+         9, 4, 7, 2, 6, 4, 7, 8],
+        [8, 7, 2, 1, 4, 3, 2, 1, 10, 9, 8, 7, 7, 11, 10, 9, 6, 5, 8, 4, 7, 9, 2, 5, 8, 11,
+         4, 3, 2, 7, 6, 5, 8, 7, 6, 3, 4, 9, 8, 7, 10, 9, 8, 9, 10],
+    ],
     'mK11n19': [[4, 5, 2, 1, 3, 2, 1, 2, 5, 1, 4, 2, 3, 1, 2, 5, 3, 2, 3, 2, 5, 4]],
     'K11n38': [[4, 5, 3, 5, 2, 1, 4, 3, 4, 3, 1, 4, 3, 4, 3, 4, 1, 2]],
     'K11n95': [[6, 7, 5, 4, 3, 2, 1, 7, 3, 2, 5, 6, 1, 2, 4, 5, 6, 3, 5, 7, 4, 1, 2,
                 6, 5, 3, 7, 6, 2, 5, 4]],
     'K11n118': [[2, 3, 4, 5, 1, 3, 4, 5, 1, 2, 4, 3, 5, 1, 3, 4, 2, 4, 3, 5, 4, 2]],
     'K12n242': [[4, 5, 2, 1, 3, 2, 1, 2, 5, 1, 4, 2, 5, 1, 2, 4, 5, 1, 2, 3, 1, 2, 5, 4]],
-    'K12n591': [[4, 5, 2, 1, 3, 2, 1, 5, 2, 4, 1, 2, 5, 3, 1, 3, 4, 2, 5, 1, 2, 3, 1,
-                 2, 5, 4]],
+    'K12n591': [
+        [2, 1, 4, 3, 2, 1, 1, 2, 5, 1, 4, 2, 3, 5, 1, 3, 2, 4, 1, 5, 2, 3, 3, 2, 1, 4, 3,
+         2, 3, 4],
+        [2, 1, 6, 5, 8, 7, 6, 5, 5, 6, 9, 5, 4, 3, 2, 1, 8, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3,
+         9, 1, 3, 7, 4, 6, 1, 2, 7, 8],
+        [2, 1, 4, 3, 2, 1, 1, 5, 2, 4, 1, 3, 5, 2, 4, 3, 2, 4, 3, 2, 4, 1, 3, 2, 5, 1, 4,
+         2, 5, 1, 2, 3, 3, 2, 1, 4, 3, 2, 3, 4],
+    ],
     'K15n41185': [[4, 5, 2, 1, 6, 7, 5, 6, 3, 2, 4, 5, 1, 7, 2, 6, 1, 3, 7, 5, 2, 1, 6,
                    7, 3, 2, 5, 4, 6, 1, 5, 2, 3, 7, 6, 1, 2, 5, 4]],
     # ---- entries derived from grid atlas (rot != 0 or previously missing) ----
     'K3_1': [[4, 3, 2, 1, 1, 3, 5, 3, 2, 1, 4, 3, 2, 3, 4]],
-    'K5_1': [[2, 1, 1, 3, 2, 2, 1, 3, 2, 2]],
+    'K5_1': [
+        [2, 1, 1, 3, 2, 2, 1, 3, 2, 2],
+        [8, 7, 6, 5, 4, 3, 2, 1, 1, 3, 5, 7, 9, 7, 6, 5, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2,
+         7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8],
+    ],
     'K5_2': [[4, 3, 3, 3, 2, 1, 5, 1, 3, 3, 2, 1, 4, 3, 2, 3, 4]],
-    'K6_3': [[4, 3, 2, 1, 1, 3, 5, 1, 2, 2, 2, 3, 4]],
-    'K7_1': [[6, 5, 4, 3, 3, 2, 1, 5, 4, 3, 2, 2, 4, 7, 1, 3, 2, 2, 5, 6]],
+    'K6_3': [
+        [4, 3, 2, 1, 1, 3, 5, 1, 2, 2, 2, 3, 4],
+        [4, 3, 5, 3, 2, 1, 5, 4, 4, 3, 2, 2, 4],
+    ],
+    'K7_1': [
+        [6, 5, 4, 3, 3, 2, 1, 5, 4, 3, 2, 2, 4, 7, 1, 3, 2, 2, 5, 6],
+        [6, 5, 5, 7, 6, 6, 5, 4, 3, 2, 1, 7, 6, 5, 4, 3, 2, 2, 4, 6],
+        [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 3, 5, 7, 9, 11, 13, 11, 10, 9, 8, 7, 6,
+         5, 4, 3, 2, 1, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 11, 10, 9, 8, 7, 6, 5, 4, 3,
+         12, 11, 10, 9, 8, 7, 6, 5, 4, 11, 10, 9, 8, 7, 6, 5, 12, 11, 10, 9, 8, 7, 6, 11,
+         10, 9, 8, 7, 12, 11, 10, 9, 8, 11, 10, 9, 12, 11, 10, 11, 12],
+    ],
     'K7_2': [[4, 3, 3, 3, 3, 5, 3, 2, 1, 1, 3, 3, 2, 1, 4, 3, 2, 3, 4]],
-    'K7_5': [[8, 7, 7, 6, 5, 5, 4, 3, 2, 1, 9, 8, 7, 1, 3, 5, 8, 5, 4, 3, 2, 1,
-              6, 5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6]],
-    'K7_6': [[8, 7, 7, 6, 5, 4, 3, 3, 2, 1, 9, 5, 7, 1, 3, 7, 6, 5, 4, 3, 2, 1,
-              8, 7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8]],
-    'K7_7': [[6, 5, 4, 3, 3, 2, 1, 5, 1, 3, 2, 4, 7, 3, 5, 3, 5, 4, 3, 2, 1,
-              6, 5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6]],
+    'K7_5': [
+        [8, 7, 7, 6, 5, 5, 4, 3, 2, 1, 9, 8, 7, 1, 3, 5, 8, 5, 4, 3, 2, 1, 6, 5, 4, 3, 2,
+         5, 4, 3, 6, 5, 4, 5, 6],
+        [4, 3, 2, 1, 8, 7, 7, 6, 5, 4, 3, 2, 1, 1, 7, 6, 5, 4, 3, 9, 3, 2, 1, 5, 7, 2, 3,
+         7, 6, 5, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5,
+         8, 7, 6, 7, 8],
+        [4, 3, 3, 3, 2, 1, 5, 4, 1, 3, 2, 4, 4, 3, 2, 1, 5, 4, 3, 1, 2],
+        [8, 7, 6, 5, 5, 7, 7, 6, 5, 4, 3, 2, 1, 9, 1, 3, 5, 6, 7, 7, 6, 5, 4, 3, 2, 1, 8,
+         7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8],
+    ],
+    'K7_6': [
+        [8, 7, 7, 6, 5, 4, 3, 3, 2, 1, 9, 5, 7, 1, 3, 7, 6, 5, 4, 3, 2, 1, 8, 7, 6, 5, 4,
+         3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8],
+        [4, 3, 6, 5, 4, 3, 3, 7, 6, 5, 3, 2, 1, 4, 3, 2, 5, 4, 3, 7, 2, 6, 1, 3, 5, 6, 3,
+         2, 1, 4, 3, 2, 3, 4],
+        [2, 1, 1, 3, 1, 2, 2, 1, 3, 1, 2, 2],
+    ],
+    'K7_7': [
+        [6, 5, 4, 3, 3, 2, 1, 5, 1, 3, 2, 4, 7, 3, 5, 3, 5, 4, 3, 2, 1, 6, 5, 4, 3, 2, 5,
+         4, 3, 6, 5, 4, 5, 6],
+        [2, 1, 6, 5, 4, 3, 2, 1, 1, 5, 4, 3, 1, 2, 7, 2, 3, 5, 5, 4, 3, 6, 5, 4, 5, 6],
+        [8, 7, 7, 6, 5, 4, 3, 2, 1, 9, 3, 5, 8, 1, 7, 8, 5, 4, 3, 4, 5, 5, 4, 3, 2, 1, 6,
+         5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6],
+    ],
     'K8_20': [[4, 3, 2, 1, 6, 5, 4, 3, 2, 1, 1, 7, 2, 4, 6, 1, 7, 1, 4, 3, 2, 5, 4, 3,
                4, 5, 5, 4, 3, 2, 1, 6, 5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6]],
-    'K9_44': [[4, 3, 6, 5, 4, 3, 3, 2, 1, 4, 3, 2, 6, 1, 5, 2, 4, 7, 3, 6, 1, 5,
-               3, 6, 3, 2, 1, 4, 3, 2, 3, 4]],
-    'K9_45': [[4, 3, 8, 7, 7, 6, 5, 4, 3, 3, 2, 1, 7, 9, 4, 6, 1, 3, 7, 4, 5, 7, 6, 5,
-               4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5,
-               8, 7, 6, 7, 8]],
+    'K9_44': [
+        [4, 3, 6, 5, 4, 3, 3, 2, 1, 4, 3, 2, 6, 1, 5, 2, 4, 7, 3, 6, 1, 5, 3, 6, 3, 2, 1,
+         4, 3, 2, 3, 4],
+        [4, 3, 6, 5, 4, 3, 3, 4, 3, 2, 1, 7, 6, 4, 1, 3, 5, 2, 4, 5, 2, 3, 5, 4, 3, 2, 1,
+         6, 5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6],
+        [4, 3, 6, 5, 4, 3, 3, 7, 3, 2, 1, 4, 3, 2, 6, 5, 4, 3, 7, 1, 6, 3, 5, 6, 3, 2, 1,
+         4, 3, 2, 3, 4],
+    ],
+    'K9_45': [
+        [4, 3, 8, 7, 7, 6, 5, 4, 3, 3, 2, 1, 7, 9, 4, 6, 1, 3, 7, 4, 5, 7, 6, 5, 4, 3, 2,
+         1, 8, 7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8],
+        [2, 1, 6, 5, 5, 4, 3, 2, 1, 1, 5, 2, 4, 7, 3, 1, 5, 3, 5, 4, 3, 2, 1, 6, 5, 4, 3,
+         2, 5, 4, 3, 6, 5, 4, 5, 6],
+        [4, 3, 3, 3, 2, 1, 5, 4, 3, 1, 4, 3, 4, 5, 3, 2, 1, 2, 3, 3, 2, 1, 4, 3, 2, 3, 4],
+    ],
     'K9_47': [[2, 1, 6, 5, 8, 7, 6, 5, 5, 4, 3, 2, 1, 6, 9, 5, 4, 3, 8, 7, 1, 6, 9,
                3, 5, 7, 6, 7, 8, 3, 2, 1, 4, 3, 2, 3, 4]],
     'K10_140': [[4, 3, 6, 5, 4, 3, 3, 4, 3, 2, 1, 7, 4, 3, 2, 6, 1, 5, 2, 4, 1, 5, 2,
                  3, 5, 4, 3, 2, 1, 6, 5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6]],
     'K10_145': [[2, 1, 4, 3, 2, 1, 1, 5, 2, 4, 5, 2, 4, 1, 5, 4, 3, 2, 2, 3, 4]],
-    'K10_161': [[6, 5, 4, 3, 8, 7, 6, 5, 4, 3, 3, 2, 1, 4, 3, 2, 9, 6, 8, 1, 5, 7, 9,
-                 2, 4, 6, 8, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 6, 5, 4, 7, 6, 5, 6, 7,
-                 7, 6, 5, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5,
-                 4, 7, 6, 5, 8, 7, 6, 7, 8]],
+    'K10_161': [
+        [6, 5, 4, 3, 8, 7, 6, 5, 4, 3, 3, 2, 1, 4, 3, 2, 9, 6, 8, 1, 5, 7, 9, 2, 4, 6, 8,
+         6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 6, 5, 4, 7, 6, 5, 6, 7, 7, 6, 5, 4, 3, 2, 1, 8, 7,
+         6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8],
+        [6, 5, 10, 9, 8, 7, 6, 5, 4, 3, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 3, 2, 1, 13, 4, 6,
+         10, 12, 1, 3, 5, 7, 9, 13, 10, 11, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 12, 11, 10,
+         9, 8, 7, 6, 5, 4, 3, 2, 11, 10, 9, 8, 7, 6, 5, 4, 3, 12, 11, 10, 9, 8, 7, 6, 5, 4,
+         11, 10, 9, 8, 7, 6, 5, 12, 11, 10, 9, 8, 7, 6, 11, 10, 9, 8, 7, 12, 11, 10, 9, 8,
+         11, 10, 9, 12, 11, 10, 11, 12],
+    ],
     'K11n19': [[4, 3, 2, 1, 1, 3, 2, 5, 2, 1, 3, 2, 4, 3, 3, 2, 4]],
-    'mK7_3': [[2, 1, 1, 1, 3, 1, 2, 2, 1, 3, 2, 2]],
+    'mK7_3': [
+        [2, 1, 1, 1, 3, 1, 2, 2, 1, 3, 2, 2],
+        [8, 7, 7, 7, 6, 5, 4, 3, 2, 1, 9, 1, 3, 5, 7, 7, 6, 5, 4, 3, 2, 1, 8, 7, 6, 5, 4,
+         3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8],
+    ],
     'mK7_4': [[4, 3, 3, 3, 2, 1, 1, 5, 1, 3, 1, 3, 2, 1, 4, 3, 2, 3, 4]],
     'mK8_19': [[6, 5, 4, 3, 2, 1, 1, 3, 5, 7, 2, 4, 6, 6, 5, 4, 3, 2,
                 5, 4, 3, 6, 5, 4, 5, 6]],
@@ -3083,23 +3273,41 @@ ATLAS: Dict[str, List[List[int]]] = {
                   2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8]],
     'mK10_128': [[6, 5, 5, 4, 3, 3, 2, 1, 5, 4, 3, 2, 7, 2, 4, 1, 3, 5, 5, 4, 3, 2, 1,
                   6, 5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6]],
-    'mK10_132': [[6, 5, 5, 7, 5, 4, 3, 2, 1, 6, 5, 4, 3, 2, 2, 4, 6, 1, 3, 5, 7, 5, 4,
-                  3, 2, 1, 6, 5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6]],
+    'mK10_132': [
+        [6, 5, 5, 7, 5, 4, 3, 2, 1, 6, 5, 4, 3, 2, 2, 4, 6, 1, 3, 5, 7, 5, 4, 3, 2, 1, 6,
+         5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6],
+        [4, 3, 3, 5, 3, 2, 1, 4, 3, 2, 2, 4, 1, 3, 5, 2, 4, 4, 3, 2, 3, 4],
+    ],
     'mK10_136': [[6, 5, 4, 3, 3, 5, 3, 2, 1, 4, 3, 2, 7, 2, 4, 1, 3, 5, 5, 4, 3, 2, 1,
                   6, 5, 4, 3, 2, 5, 4, 3, 6, 5, 4, 5, 6]],
-    'mK10_139': [[6, 5, 4, 3, 3, 2, 1, 5, 7, 4, 6, 8, 3, 5, 7, 7, 6, 5, 4, 3, 8, 7, 6,
-                  5, 4, 7, 6, 5, 8, 7, 6, 7, 8, 1, 2]],
+    'mK10_139': [
+        [6, 5, 4, 3, 3, 2, 1, 5, 7, 4, 6, 8, 3, 5, 7, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6,
+         5, 8, 7, 6, 7, 8, 1, 2],
+        [12, 11, 10, 9, 8, 7, 6, 5, 5, 7, 9, 11, 2, 4, 6, 8, 10, 13, 11, 10, 9, 8, 7, 6, 5,
+         4, 3, 2, 11, 10, 9, 8, 7, 6, 5, 4, 3, 12, 11, 10, 9, 8, 7, 6, 5, 4, 11, 10, 9, 8,
+         7, 6, 5, 12, 11, 10, 9, 8, 7, 6, 11, 10, 9, 8, 7, 12, 11, 10, 9, 8, 11, 10, 9, 12,
+         11, 10, 11, 12],
+    ],
     'mK10_142': [[6, 5, 4, 3, 3, 3, 2, 1, 5, 7, 6, 1, 3, 2, 4, 6, 5, 4, 3, 2,
                   5, 4, 3, 6, 5, 4, 5, 6]],
     'mK10_160': [[4, 3, 2, 1, 1, 3, 2, 2, 5, 1, 3, 2, 4, 2, 4, 3, 2, 3, 4]],
     'mK11n38': [[8, 7, 6, 5, 5, 4, 3, 2, 1, 7, 6, 5, 4, 3, 2, 9, 2, 4, 6, 1, 3, 5, 7,
                  7, 6, 5, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5,
                  4, 7, 6, 5, 8, 7, 6, 7, 8]],
-    'mK11n95': [[6, 5, 4, 3, 3, 5, 4, 7, 2, 6, 4, 3, 5, 2, 6, 1, 5, 4, 3,
-                 6, 5, 4, 5, 6, 1, 2]],
+    'mK11n95': [
+        [6, 5, 4, 3, 3, 5, 4, 7, 2, 6, 4, 3, 5, 2, 6, 1, 5, 4, 3, 6, 5, 4, 5, 6, 1, 2],
+        [8, 7, 6, 5, 5, 4, 3, 2, 1, 7, 6, 9, 3, 5, 8, 1, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6,
+         5, 8, 7, 6, 7, 8, 1, 2],
+    ],
     'mK11n118': [[2, 1, 6, 5, 8, 7, 6, 5, 5, 4, 3, 2, 1, 9, 6, 8, 1, 5, 7, 2, 4, 6, 9,
                   7, 6, 5, 4, 3, 2, 7, 6, 5, 4, 3, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8]],
-    'mK12n242': [[4, 3, 2, 1, 1, 3, 5, 2, 4, 3, 3, 2, 4, 1, 3, 5, 2, 4, 4, 3, 2, 3, 4]],
+    'mK12n242': [
+        [4, 3, 2, 1, 1, 3, 5, 2, 4, 3, 3, 2, 4, 1, 3, 5, 2, 4, 4, 3, 2, 3, 4],
+        [12, 11, 10, 9, 8, 7, 6, 5, 5, 7, 9, 11, 13, 2, 4, 6, 8, 10, 12, 12, 11, 10, 9, 8,
+         7, 6, 5, 4, 3, 2, 11, 10, 9, 8, 7, 6, 5, 4, 3, 12, 11, 10, 9, 8, 7, 6, 5, 4, 11,
+         10, 9, 8, 7, 6, 5, 12, 11, 10, 9, 8, 7, 6, 11, 10, 9, 8, 7, 12, 11, 10, 9, 8, 11,
+         10, 9, 12, 11, 10, 11, 12],
+    ],
     'mK12n591': [[4, 3, 2, 1, 1, 3, 2, 5, 4, 2, 1, 4, 3, 5, 2, 4, 4, 3, 2, 3, 4]],
     'mK15n41185': [[8, 7, 6, 5, 4, 3, 2, 1, 1, 3, 5, 7, 9, 2, 4, 6, 8, 3, 5, 7, 7, 6, 5,
                     4, 3, 2, 8, 7, 6, 5, 4, 7, 6, 5, 8, 7, 6, 7, 8]],
