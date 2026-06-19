@@ -591,20 +591,20 @@ class TestZDiff:
 
     def test_trefoil_zdiff_cusp_has_lambda(self):
         zd = Leg(TREFOIL).dga('Zlambda').differential
-        has_lambda = any(isinstance(kind, tuple) and kind[0] == 'lambda' for (_, kind) in zd[-1])
+        has_lambda = any(any(e == 1 for e in exp) for (_, exp) in zd[-1])
         assert has_lambda
 
     def test_link_zlambda_two_lambda_kinds(self):
         d = Leg(LINK_2, maslov=[0, 0]).dga('Zlambda').differential
-        kinds = {kind for entry in d for (_, kind) in entry}
-        assert ('lambda', 0) in kinds
-        assert ('lambda', 1) in kinds
+        exps = {exp for entry in d for (_, exp) in entry}
+        assert any(exp[0] == 1 for exp in exps)
+        assert any(exp[1] == 1 for exp in exps)
 
     def test_zn_differential_link_symbolic(self):
         d = Leg(LINK_2, maslov=[0, 0]).dga('Z3').differential
-        kinds = {kind for entry in d for (_, kind) in entry}
-        assert ('lambda', 0) in kinds
-        assert ('lambda', 1) in kinds
+        exps = {exp for entry in d for (_, exp) in entry}
+        assert any(exp[0] == 1 for exp in exps)
+        assert any(exp[1] == 1 for exp in exps)
 
 
 # ---------------------------------------------------------------------------
@@ -756,9 +756,10 @@ class TestZnLinkAugmentations:
         our_lam = {}
         for i, d in enumerate(dga_lam.differential):
             if isinstance(d, dict):
-                for key in d:
-                    if isinstance(key, tuple) and isinstance(key[1], tuple) and key[1][0] == 'lambda_inv':
-                        our_lam[i + 1] = key[1][1]
+                for word, exp in d:
+                    for c, e in enumerate(exp):
+                        if e == -1:
+                            our_lam[i + 1] = c
         # Check component mapping induced by sigma is a bijection
         comp_map = {}
         for g, our_c in our_lam.items():
@@ -1138,7 +1139,7 @@ class TestCheckDSquaredZ:
         k = Leg(FIG_EIGHT)
         zlam = k.dga('Zlambda')
         d_bad = copy.deepcopy(zlam.differential)
-        d_bad[6][(1, 3), 'int'] = d_bad[6].pop(((3, 1), 'int'))
+        d_bad[6][(1, 3), (0,)] = d_bad[6].pop(((3, 1), (0,)))
         assert zlam.check_d_squared(), "original should satisfy d^2 = 0"
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
         bad_dga._differential = d_bad
@@ -1149,11 +1150,83 @@ class TestCheckDSquaredZ:
         k = Leg(FIG_EIGHT)
         zlam = k.dga('Zlambda')
         d_bad = copy.deepcopy(zlam.differential)
-        d_bad[11][(11, 8, 7), 'int'] = +1
+        d_bad[11][(11, 8, 7), (0,)] = +1
         assert zlam.check_d_squared(), "original should satisfy d^2 = 0"
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
         bad_dga._differential = d_bad
         assert not bad_dga.check_d_squared(), "wrong sign should break d^2 = 0"
+
+
+# ---------------------------------------------------------------------------
+# Section 9b: DGA.abstract() round-trip (Leg-less DGA, Phase 1 of dga_simplify_plan)
+# ---------------------------------------------------------------------------
+
+def _aug_key(aug):
+    return frozenset(aug.data) if isinstance(aug.data, list) else frozenset(aug.data.items())
+
+
+def _lin_hom_summary_key(summary):
+    return {m: sorted(frozenset(poly.items()) for poly, _ in pairs)
+            for m, pairs in summary.items()}
+
+
+def _to_abstract(geo):
+    """Build an equivalent DGA.abstract(...) copy of a geometric DGA."""
+    abstract = DGA.abstract(
+        gradings=geo.gradings,
+        differential=copy.deepcopy(geo.differential),
+        ring=geo.ring,
+        rot=geo.rot,
+        num_components=geo.num_components,
+    )
+    assert abstract.leg is None
+    return abstract
+
+
+class TestDGAAbstractRoundTrip:
+    """DGA.abstract() must reproduce every algebraic method of the geometric DGA
+    it was copied from, with leg=None throughout — the Leg-less path is faithful
+    before Phase 2 (simplify()) relies on it."""
+
+    def test_check_d_squared_zlambda(self):
+        for braid in (TREFOIL, FIG_EIGHT, LINK_2):
+            geo = Leg(braid).dga('Zlambda')
+            abstract = _to_abstract(geo)
+            assert geo.check_d_squared() is True
+            assert abstract.check_d_squared() is True
+
+    def test_check_d_squared_zlambda_detects_corruption(self):
+        """A hand-corrupted differential injected via DGA.abstract also fails,
+        same as the DGA(leg, ...) + _differential override used elsewhere."""
+        zlam = Leg(FIG_EIGHT).dga('Zlambda')
+        d_bad = copy.deepcopy(zlam.differential)
+        d_bad[11][(11, 8, 7), (0,)] = +1
+        abstract = DGA.abstract(
+            gradings=zlam.gradings, differential=d_bad, ring=GroundRing.ZLAMBDA,
+            rot=zlam.rot, num_components=zlam.num_components,
+        )
+        assert not abstract.check_d_squared()
+
+    def test_augmentations_all_lin_hom_aug_count_lin_hom_summary_zp(self):
+        cases = [
+            (Leg(TREFOIL), GroundRing.Zn(3)),
+            (Leg(HOPF, maslov=HOPF_MASLOV), GroundRing.Zn(3)),
+            (Leg(M52_A), GroundRing.Zn(3)),
+        ]
+        for leg, ring in cases:
+            geo = leg.dga(ring)
+            abstract = _to_abstract(geo)
+
+            assert {_aug_key(a) for a in abstract.augmentations()} == \
+                   {_aug_key(a) for a in geo.augmentations()}
+
+            assert {frozenset(d.items()) for d in abstract.all_lin_hom()} == \
+                   {frozenset(d.items()) for d in geo.all_lin_hom()}
+
+            assert abstract.aug_count() == pytest.approx(geo.aug_count())
+
+            assert _lin_hom_summary_key(abstract.lin_hom_summary()) == \
+                   _lin_hom_summary_key(geo.lin_hom_summary())
 
 
 # ---------------------------------------------------------------------------
@@ -2058,19 +2131,18 @@ def _ref_aug_zn(zn_d, grading_mod, n, num_comp, lv_inner, gr, r):
     ]
 
     conditions = [
-        [(w, kind, coeff) for (w, kind), coeff in zn_d[g1 - 1].items()
+        [(w, exp, coeff) for (w, exp), coeff in zn_d[g1 - 1].items()
          if all(gi in grade0_set for gi in w)]
         for g1 in grade1_gens
     ]
 
     def eval_cond(poly_terms, augm_dict):
         total = 0
-        for word, kind, coeff in poly_terms:
-            if isinstance(kind, tuple):
-                lam_val = augm_dict.get(('lambda', kind[1]), 1)
-                lam_factor = lam_val if kind[0] == 'lambda' else pow(lam_val, -1, n)
-            else:
-                lam_factor = 1
+        for word, exp, coeff in poly_terms:
+            lam_factor = 1
+            for c, e in enumerate(exp):
+                if e:
+                    lam_factor = (lam_factor * pow(augm_dict.get(('lambda', c), 1), e, n)) % n
             term = (coeff * lam_factor) % n
             for gen in word:
                 term = (term * augm_dict.get(gen, 0)) % n
