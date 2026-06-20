@@ -1351,6 +1351,42 @@ class TestDGASimplify:
         s2 = dga2.simplify()  # must not raise KeyError
         assert len(s2.gradings) == len(dga2.gradings)
 
+    def test_simplify_propagates_original_labels(self):
+        """simplify() on an unnamed (geometric) DGA labels each surviving
+        generator with its original a[i] number, so print_differential refers
+        back to the original generators rather than the renumbered survivors."""
+        for braid, ring in ((FIG_EIGHT, 'Z2'), (FIG_EIGHT, 'Zlambda')):
+            dga = Leg(braid).dga(ring)
+            n = len(dga.gradings)
+            s = dga.simplify()
+            assert len(s.gradings) < n  # FIG_EIGHT actually shrinks
+            # names is a subset of the original a[1..n], in increasing order.
+            assert s.names is not None
+            assert len(s.names) == len(s.gradings)
+            survivors = [int(re.match(r'a\[(\d+)\]$', lbl).group(1)) for lbl in s.names]
+            assert survivors == sorted(survivors)
+            assert all(1 <= g <= n for g in survivors)
+            assert len(set(survivors)) == len(survivors)
+
+    def test_simplify_carries_explicit_names(self):
+        """A named abstract DGA keeps survivor labels through simplify()."""
+        zero = (0,)
+        # d(x) = y (cancels the (x, y) pair); z survives.
+        diff = [{((2,), zero): 1}, {}, {}]
+        dga = DGA.abstract(
+            gradings=[2, 1, 1], differential=diff, ring=GroundRing.ZLAMBDA,
+            rot=0, num_components=1, names=['x', 'y', 'z'],
+        )
+        s = dga.simplify()
+        assert s.names == ['z']
+
+    def test_abstract_rejects_mismatched_names(self):
+        with pytest.raises(ValueError, match='one entry per generator'):
+            DGA.abstract(
+                gradings=[1, 2], differential=[{}, {}], ring=GroundRing.Z2,
+                rot=0, num_components=1, names=['only_one'],
+            )
+
 
 # ---------------------------------------------------------------------------
 # Section 9d: DGA.simplify() atlas-wide invariance sweep (empirically bounded)

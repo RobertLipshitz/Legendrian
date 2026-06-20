@@ -773,11 +773,14 @@ def _find_simplify_pivot(diff: Dict[int, Dict[tuple, int]], alive: set, ring: Gr
 
 
 def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: GroundRing,
-                         verbose: bool = False):
+                         names: Optional[List[str]] = None, verbose: bool = False):
     """Greedy algebraic handle cancellation on the (word, exp) -> coeff format.
 
-    Returns (new_gradings, new_diff_list) for the surviving generators,
-    renumbered 1..k in increasing order of original generator number.
+    Returns (new_gradings, new_diff_list, new_names) for the surviving
+    generators, renumbered 1..k in increasing order of original generator
+    number.  A surviving generator keeps its original label in new_names (it is
+    still "the same" generator, now with extra differential terms); new_names is
+    None when names is None.
     """
     n = len(diff_list)
     alive = set(range(1, n + 1))
@@ -806,11 +809,12 @@ def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: Ground
     survivors = sorted(alive)
     remap = {old: i + 1 for i, old in enumerate(survivors)}
     new_gradings = [gradings[old - 1] for old in survivors]
+    new_names = [names[old - 1] for old in survivors] if names is not None else None
     new_diff = [
         {(tuple(remap[g] for g in word), exp): c for (word, exp), c in diff[old].items()}
         for old in survivors
     ]
-    return new_gradings, new_diff
+    return new_gradings, new_diff, new_names
 
 
 # --- Z/2 analogue of the above, on the native list-of-monomials format ---
@@ -871,12 +875,15 @@ def _find_z2_simplify_pivot(diff: Dict[int, set], alive: set):
     return None
 
 
-def _simplify_z2_diff(diff_list: List[list], gradings: List[int], verbose: bool = False):
+def _simplify_z2_diff(diff_list: List[list], gradings: List[int],
+                      names: Optional[List[str]] = None, verbose: bool = False):
     """Greedy algebraic handle cancellation on the Z/2 list-of-monomials format.
 
     Z/2 has no lambda, and its only unit is 1, so every nonzero coefficient is
     automatically a unit -- "coefficient" reduces to set membership mod 2.
-    Returns (new_gradings, new_diff_list) for the surviving generators.
+    Returns (new_gradings, new_diff_list, new_names) for the surviving
+    generators; surviving generators keep their original label (new_names is
+    None when names is None).
     """
     n = len(diff_list)
     alive = set(range(1, n + 1))
@@ -902,11 +909,12 @@ def _simplify_z2_diff(diff_list: List[list], gradings: List[int], verbose: bool 
     survivors = sorted(alive)
     remap = {old: i + 1 for i, old in enumerate(survivors)}
     new_gradings = [gradings[old - 1] for old in survivors]
+    new_names = [names[old - 1] for old in survivors] if names is not None else None
     new_diff = [
         sorted([remap[g] for g in word] for word in diff[old])
         for old in survivors
     ]
-    return new_gradings, new_diff
+    return new_gradings, new_diff, new_names
 
 
 # ============================================================
@@ -1802,7 +1810,7 @@ class Leg:
             return i
 
         b = self.braid
-        strand_num = 2 * (max(b) // 2 + 1) if b else 2 * self.num_cusps
+        strand_num = 2 * self.num_cusps
         strands = []
         for i in range(1, strand_num + 1):
             start = -i - 0.5 if i % 2 == 1 else -i + 0.5
@@ -2171,7 +2179,16 @@ class DGA:
         num_components: int,
         names: Optional[List[str]] = None,
     ) -> 'DGA':
-        """A Leg-less semifree DGA (e.g. the output of simplify())."""
+        """A Leg-less semifree DGA (e.g. the output of simplify()).
+
+        names, if given, is one display label per generator (used by
+        print_differential); it must have the same length as gradings.
+        """
+        if names is not None and len(names) != len(gradings):
+            raise ValueError(
+                f'names must have one entry per generator ({len(gradings)}), '
+                f'got {len(names)}'
+            )
         self = cls.__new__(cls)
         self.leg = None
         self.ring = ring
@@ -2179,7 +2196,7 @@ class DGA:
         self._gradings = list(gradings)
         self._rot = rot
         self._num_components = num_components
-        self.names = names
+        self.names = list(names) if names is not None else None
         self._augmentations_cache = {}
         self._aug_search_size_cache = {}
         self._lin_hom_cache = {}
@@ -2527,7 +2544,6 @@ class DGA:
         cache_key = (grading_mod, lv_key, algorithm)
         if cache_key not in self._augmentations_cache:
             gr = self.gradings
-            r = self.rot
             d = self.differential
 
             def rmv(dd, z):
@@ -2563,7 +2579,9 @@ class DGA:
 
             def aug_zn(zn_d, grading_mod, n, num_comp, lv_inner):
                 from math import gcd as _gcd
-                g_eff = [x % (2 * r) for x in gr] if (grading_mod == 0 and isinstance(r, int) and r != 0) else gr[:]
+                # grading_mod == 0 implies rot == 0 here (enforced by the domain
+                # check above), so no reduction mod 2*rot is ever needed.
+                g_eff = gr[:]
 
                 def is_grade0(x):
                     return x == 0 if grading_mod == 0 else x % grading_mod == 0
@@ -2651,9 +2669,9 @@ class DGA:
 
             if modulus == 2 and algorithm == 'auto':
                 # Iterative linear presolve over Z/2 before unit-propagation.
+                # grading_mod == 0 implies rot == 0 here (enforced by the domain
+                # check above), so no reduction mod 2*rot is ever needed.
                 _gr_eff = gr[:]
-                if grading_mod == 0 and isinstance(r, int) and r != 0:
-                    _gr_eff = [x % (2 * r) for x in _gr_eff]
 
                 def _is_g0_z2(x): return x == 0 if grading_mod == 0 else x % grading_mod == 0
                 def _is_g1_z2(x):
@@ -3077,8 +3095,16 @@ class DGA:
             exp = -chi / 2
         return (n ** int(exp)) * n_aug if exp == int(exp) else (n ** exp) * n_aug
 
+    def _gen_label(self, g: int) -> str:
+        """Display label for 1-indexed generator g: its name if set, else a[g]."""
+        return self.names[g - 1] if self.names is not None else f'a[{g}]'
+
     def print_differential(self) -> None:
-        """Print d(a[i]) for each generator in human-readable form."""
+        """Print d(<gen>) for each generator in human-readable form.
+
+        Generators are labelled by self.names when set (e.g. simplify() carries
+        through the original generator labels), otherwise as a[i].
+        """
         def format_lam(exp) -> str:
             # 1-indexed component labels, e.g. λ_1^2 * λ_2⁻¹.
             parts = []
@@ -3096,10 +3122,10 @@ class DGA:
         if self.ring == GroundRing.Z2:
             for i, poly in enumerate(self.differential):
                 terms = ' + '.join(
-                    '1' if not m else ' * '.join(f'a[{g}]' for g in m)
+                    '1' if not m else ' * '.join(self._gen_label(g) for g in m)
                     for m in poly
                 ) or '0'
-                print(f'  d(a[{i + 1}]) = {terms}')
+                print(f'  d({self._gen_label(i + 1)}) = {terms}')
         elif self.ring == GroundRing.ZLAMBDA:
             # cast: differential is List[Dict] here but typed as List[List] for Z/2 compatibility
             for i, poly_dict in enumerate(cast(list[dict[Any, Any]], self.differential)):
@@ -3110,14 +3136,14 @@ class DGA:
                     for (word, exp), coeff in poly_dict.items():
                         if coeff == 0:
                             continue
-                        mon = " * ".join(f"a[{k}]" for k in word) if word else "1"
+                        mon = " * ".join(self._gen_label(k) for k in word) if word else "1"
                         lsym = format_lam(exp)
                         body = f"{lsym} * {mon}" if lsym and mon != "1" else lsym or mon
                         s = (body if coeff == 1 else f"-{body}" if coeff == -1
                              else f"{coeff}*{body}")
                         terms.append(s)
                     entry = " + ".join(terms) if terms else "0"
-                print(f'  d(a[{i + 1}]) = {entry}')
+                print(f'  d({self._gen_label(i + 1)}) = {entry}')
         else:
             # Z/n: same dict format as ZLAMBDA; coefficients are non-negative mod n
             for i, poly_dict in enumerate(cast(list[dict[Any, Any]], self.differential)):
@@ -3128,13 +3154,13 @@ class DGA:
                     for (word, exp), coeff in poly_dict.items():
                         if coeff == 0:
                             continue
-                        mon = " * ".join(f"a[{k}]" for k in word) if word else "1"
+                        mon = " * ".join(self._gen_label(k) for k in word) if word else "1"
                         lsym = format_lam(exp)
                         body = f"{lsym} * {mon}" if lsym and mon != "1" else lsym or mon
                         s = body if coeff == 1 else f"{coeff}*{body}"
                         terms.append(s)
                     entry = " + ".join(terms) if terms else "0"
-                print(f'  d(a[{i + 1}]) = {entry}')
+                print(f'  d({self._gen_label(i + 1)}) = {entry}')
 
     def simplify(self, verbose: bool = False) -> 'DGA':
         """
@@ -3151,18 +3177,26 @@ class DGA:
         a new, Leg-less DGA (DGA.abstract(...)) -- the existing augmentations,
         all_lin_hom, lin_hom_summary, aug_count, check_d_squared all work on it
         directly.
+
+        Generator labels carry through: a surviving generator keeps the label it
+        had here (self.names, or a[i] by the original numbering when unnamed), so
+        print_differential on the result refers back to the original generators.
         """
+        base_names = (self.names if self.names is not None
+                      else [f'a[{i + 1}]' for i in range(len(self.gradings))])
         if self.ring == GroundRing.Z2:
-            new_gradings, new_diff = _simplify_z2_diff(self.differential, self.gradings, verbose=verbose)
+            new_gradings, new_diff, new_names = _simplify_z2_diff(
+                self.differential, self.gradings, base_names, verbose=verbose)
         else:
-            new_gradings, new_diff = _simplify_dict_diff(self.differential, self.gradings, self.ring,
-                                                           verbose=verbose)
+            new_gradings, new_diff, new_names = _simplify_dict_diff(
+                self.differential, self.gradings, self.ring, base_names, verbose=verbose)
         return DGA.abstract(
             gradings=new_gradings,
             differential=new_diff,
             ring=self.ring,
             rot=self.rot,
             num_components=self.num_components,
+            names=new_names,
         )
 
 
