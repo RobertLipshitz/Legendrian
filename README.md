@@ -9,7 +9,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (2988 tests) |
+| `test_legendrian.py` | Test suite (3051 tests) |
 | `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
@@ -130,8 +130,8 @@ The optional `maslov` parameter is a list of integers, one per link component (o
 | `strand_potentials` | `List[int]` | Maslov potential on braid strands (length `2 * num_cusps`) |
 | `grading` | `List[int]` | Maslov grading of generators |
 | `dga(ring=None)` | `DGA` | DGA over `ring`; defaults to `DEFAULT_GROUND_RING` (Z/2). Cached per ring. |
-| `augmentations(grading_mod, modulus)` | `List[Augmentation]` | Shorthand for `dga(Z/modulus).augmentations(grading_mod)`. All rings supported for links; Z/2 and Z/n require `grading_mod \| 2·rot_c`. |
-| `all_lin_hom(grading_mod, modulus, as_str)` | `List[Dict[int,int]]` or `List[str]` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Links over Z/2 require same grading condition. |
+| `augmentations(grading_mod, modulus, max_search)` | `List[Augmentation]` | Shorthand for `dga(Z/modulus).augmentations(grading_mod)`. All rings supported for links; Z/2 and Z/n require `grading_mod \| 2·rot_c`. `max_search` forwarded to `DGA.augmentations` (see its search-limit note). |
+| `all_lin_hom(grading_mod, modulus, as_str, max_search)` | `List[Dict[int,int]]` or `List[str]` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Links over Z/2 require same grading condition. `max_search` forwarded to `DGA.all_lin_hom`. |
 | `rulings(grading_mod)` | `List[List[int]]` | All graded rulings; cached per `grading_mod` |
 | `ruling_invariant(grading_mod=0)` | `Dict[int, int]` | Ruling polynomial; requires `grading_mod \| 2·rot_c` for each component (`grading_mod=0` needs `rot_c=0`; `grading_mod=1,2` always valid) |
 | `ruling_summary(format=False)` | `Dict[int, Dict[int, int]]` or `Dict[int, str]` | Compact summary of all graded ruling polynomials at once. Groups every normal ruling by `N(r) = gcd` of the Maslov degrees of its switched crossings (`N=0` if no switches or all degrees zero). Returns a dict `{N: {z_power: count}}`, the coefficients of the ruling polynomial in z (not a polynomial object); with `format=True`, each bucket is formatted as a string in z instead, like `format_ruling_invariant`. A ruling is Z/n-graded iff `n \| N(r)`, so `ruling_invariant(n)` can be recovered by summing the buckets with `n \| N`. Caches the result; if this cache exists, `ruling_invariant` uses it instead of re-enumerating. |
@@ -161,15 +161,18 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 | Member | Description |
 |--------|-------------|
 | `differential` | Differential; format depends on ring. Lazy, cached. Supported for links over all rings. For Z[λ] and Z/n, kinds `('lambda', c)` and `('lambda_inv', c)` (0-indexed) mark basepoint-cusp λ_c and λ_c⁻¹ terms for component c; Z/n coefficients are reduced mod n but λ_c terms remain symbolic. |
-| `augmentations(grading_mod, lambda_values)` | All augmentations; cached by `(grading_mod, lambda_values)`. Links supported over all rings (Z/2 and Z/n require `grading_mod \| 2·rot_c`). For Z/n (n>2): default sends λ→−1 for knots; for links, searches over all units (Z/n)^× per component. Override via `lambda_values={comp: val, …}`. Each returned `Augmentation.data` includes `('lambda', c)` keys for Z/n links. |
-| `all_lin_hom(grading_mod, as_str)` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Cached. |
+| `augmentations(grading_mod, lambda_values, algorithm, max_search)` | All augmentations; cached by `(grading_mod, lambda_values, algorithm)`. Links supported over all rings (Z/2 and Z/n require `grading_mod \| 2·rot_c`). For Z/n (n>2): default sends λ→−1 for knots; for links, searches over all units (Z/n)^× per component. Override via `lambda_values={comp: val, …}`. Each returned `Augmentation.data` includes `('lambda', c)` keys for Z/n links. See the search-limit note below for `max_search`. |
+| `all_lin_hom(grading_mod, as_str, max_search)` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Cached. `max_search` is forwarded to `augmentations` (see the search-limit note below). |
 | `lin_hom_reps(grading_mod)` | `(poly, representative_augmentation)` pairs, one per distinct polynomial. |
 | `lin_hom_summary(format=False)` | Compact summary of all m-graded linearized-homology collections at once. Buckets augmentations by maximal grading modulus `M(ε)`; returns `{m: [(poly, rep_aug), …]}`, where each `poly` is a `{degree: dim}` dict — the same data as a Poincaré-Chekanov polynomial, but not formatted as one — keeping only those not derivable by coarsening a finer bucket. With `format=True`, returns `{m: [poly_str, …]}` instead, formatting each `poly` as a string in t (like `format_poincare`) and dropping the representative augmentations. Caches; if present, `all_lin_hom` derives from it instead of re-enumerating augmentations. |
 | `check_d_squared()` | Verify d²=0. Works for Z/2 and Z[λ₁,…,λₗ] including links. |
 | `aug_count(grading_mod=0)` | Normalized augmentation number \|ring\|^(−χ\*\_ρ/2) × \|Aug\_ρ\| (Z/2 and Z/p only). `grading_mod=0`: Z-graded (χ\*\_0 uses the shifted Euler characteristic of [NS06]); `grading_mod=ρ` odd: χ\*\_ρ = Σ\_{k=0}^{ρ−1}(−1)^k a\_k; `grading_mod=ρ` even, ρ>0: raises `NotImplementedError`. |
 | `print_differential()` | Print d(a[i]) for each generator. Displays λ₁, λ₂, … for multi-component links. |
+| `simplify(verbose=False)` | Simplify by algebraic handle cancellation (stable tame equivalence): repeatedly eliminates a generator pair `(x, y)` where `d(x)` has no constant term and contains `y` in exactly one monomial with a unit coefficient. Returns a new, generally smaller, `Leg`-less `DGA` with the same `augmentations`, `all_lin_hom`, `aug_count`, and `lin_hom_summary`. Non-mutating (never modifies `self`); supported for Z/2, Z[λ], and Z/n. |
 
 The `grading_mod` parameter controls grading: `0` = Z-graded, `1` = ungraded, `n ≥ 2` = Z/n-graded.
+
+**Search limit.** Computing augmentations is a brute-force search after linear pre-reduction. To keep wall-clock time bounded, `augmentations` (and `all_lin_hom`, which forwards to it) caps the post-reduction search-space size at `max_search`, raising `AugSearchLimitError` *before* doing the work when it would be exceeded. When omitted, `max_search` resolves to the module global `DEFAULT_AUG_SEARCH_LIMIT` (`10**8`, ≈ a few seconds for Z/2; reassign it to change the default everywhere). Pass `max_search=None` to disable the cap and push a large diagram through (this can take minutes or much longer — often worth running `DGA.simplify()` first to shrink the search).
 
 ### `Augmentation`
 
@@ -400,6 +403,22 @@ Shifting a component's seed by `k` shifts that component's crossing gradings by 
 ```python
 lnk0 = Leg(LINK_GRID_ATLAS['L2a1'][0], maslov=[0, 0])
 lnk1 = Leg(LINK_GRID_ATLAS['L2a1'][0], maslov=[0, 2])   # component 1 shifted by 2
+```
+
+### Simplifying a DGA
+
+```python
+from legendrian import Leg
+
+k = Leg('K4_1')
+d = k.dga()                                # Z/2
+s = d.simplify()                           # algebraic handle cancellation -> smaller DGA
+print(d.all_lin_hom() == s.all_lin_hom())  # True -- same linearized homology
+print(d.aug_count() == s.aug_count())      # True -- same normalized augmentation count
+
+dl = k.dga('Zlambda')
+sl = dl.simplify()
+print(sl.check_d_squared())                # True
 ```
 
 ### Multiple Legendrian reps

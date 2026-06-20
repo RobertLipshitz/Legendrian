@@ -1230,6 +1230,196 @@ class TestDGAAbstractRoundTrip:
 
 
 # ---------------------------------------------------------------------------
+# Section 9c: DGA.simplify() (Phase 2 of dga_simplify_plan)
+# ---------------------------------------------------------------------------
+
+def _valid_grading_mods(rot):
+    """grading_mod values for which augmentations()/all_lin_hom() are defined:
+    divisors of gcd(2*rot_c over all components c), or {0, 1} when that gcd is 0."""
+    rots = rot if isinstance(rot, tuple) else (rot,)
+    g = 0
+    for r in rots:
+        g = _gcd(g, 2 * r)
+    if g == 0:
+        return [0, 1]
+    return [d for d in range(1, g + 1) if g % d == 0]
+
+
+class TestDGASimplify:
+    """DGA.simplify() (Phase 2 of dga_simplify_plan): algebraic handle
+    cancellation by stable tame equivalence. Returns a new DGA.abstract(...);
+    the existing algebraic methods on it are tested for agreement with the
+    un-simplified geometric DGA."""
+
+    def test_check_d_squared_zlambda(self):
+        for braid in (TREFOIL, FIG_EIGHT, LINK_2):
+            dga = Leg(braid).dga('Zlambda')
+            assert dga.simplify().check_d_squared() is True
+
+    def test_shrinks_when_pivot_exists(self):
+        # TREFOIL/LINK_2's specific braid words here happen to have no eligible
+        # pivot (already minimal for this greedy search); FIG_EIGHT does, and
+        # is the one diagram in this module asserted to actually shrink.
+        dga = Leg(FIG_EIGHT).dga('Zlambda')
+        assert len(dga.simplify().gradings) < len(dga.gradings)
+
+    def test_invariance_zp(self):
+        cases = [
+            (Leg(TREFOIL), GroundRing.Zn(3)),
+            (Leg(HOPF, maslov=HOPF_MASLOV), GroundRing.Zn(3)),
+            (Leg(M52_A), GroundRing.Zn(3)),
+        ]
+        for leg, ring in cases:
+            dga = leg.dga(ring)
+            s = dga.simplify()
+            for gm in _valid_grading_mods(leg.rot):
+                assert {frozenset(d.items()) for d in s.all_lin_hom(gm)} == \
+                       {frozenset(d.items()) for d in dga.all_lin_hom(gm)}
+                if gm == 0 or gm % 2 == 1:  # aug_count undefined for even gm > 0
+                    assert s.aug_count(gm) == pytest.approx(dga.aug_count(gm))
+            assert _lin_hom_summary_key(s.lin_hom_summary()) == \
+                   _lin_hom_summary_key(dga.lin_hom_summary())
+
+    def test_invariance_z2(self):
+        for braid in (TREFOIL, FIG_EIGHT, LINK_2):
+            leg = Leg(braid)
+            dga = leg.dga('Z2')
+            s = dga.simplify()
+            for gm in _valid_grading_mods(leg.rot):
+                assert {frozenset(d.items()) for d in s.all_lin_hom(gm)} == \
+                       {frozenset(d.items()) for d in dga.all_lin_hom(gm)}
+                if gm == 0 or gm % 2 == 1:  # aug_count undefined for even gm > 0
+                    assert s.aug_count(gm) == pytest.approx(dga.aug_count(gm))
+            assert _lin_hom_summary_key(s.lin_hom_summary()) == \
+                   _lin_hom_summary_key(dga.lin_hom_summary())
+
+    def test_idempotent(self):
+        for braid in (TREFOIL, FIG_EIGHT, LINK_2):
+            s = Leg(braid).dga('Zlambda').simplify()
+            assert len(s.simplify().gradings) == len(s.gradings)
+
+    def test_termination_guard_no_eligible_pivot(self):
+        """A hand-built d(x) = y + a*b + a*y: y appears in d(x) in two monomials
+        (the bare (y,) term and the a*y term), so the 'y not in u' termination
+        guard correctly finds no pivot -- simplify() must leave (x, y)
+        uncancelled rather than attempt a non-terminating elimination."""
+        zero = (0,)
+        diff = [
+            {((2,), zero): 1, ((3, 4), zero): 1, ((3, 2), zero): 1},  # d(x) = y + a*b + a*y
+            {},  # d(y) = 0
+            {},  # d(a) = 0
+            {},  # d(b) = 0
+        ]
+        dga = DGA.abstract(
+            gradings=[2, 1, 1, 1], differential=diff,
+            ring=GroundRing.ZLAMBDA, rot=0, num_components=1,
+        )
+        assert dga.check_d_squared() is True
+        s = dga.simplify()
+        assert len(s.gradings) == len(dga.gradings)
+        assert s.check_d_squared() is True
+
+    def test_x_in_own_differential_guard(self):
+        """A hand-built d(x) = y + a*x with d(z) = a*y: x occurs in its own
+        differential, so the eliminating map's Y = -(a*x) would carry the deleted
+        generator x into d(z) (which references y) -- a dangling reference, crashing
+        the renumber step with KeyError. The 'x not in u' guard must skip (x, y) as a
+        pivot. The d(z) = a*y term references y only inside a length-2 monomial, so z
+        is itself ineligible as a pivot -- leaving x as the only candidate, which the
+        guard then rejects, making simplify() a clean no-op. (x not in u holds
+        automatically for geometric DGAs via the action filtration; this only bites
+        hand-built abstract inputs.)"""
+        zero = (0,)
+        diff_zl = [
+            {((2,), zero): 1, ((3, 1), zero): 1},  # d(x) = y + a*x
+            {},  # d(y) = 0
+            {},  # d(a) = 0
+            {((3, 2), zero): 1},  # d(z) = a*y
+        ]
+        dga = DGA.abstract(
+            gradings=[2, 1, 1, 2], differential=diff_zl,
+            ring=GroundRing.ZLAMBDA, rot=0, num_components=1,
+        )
+        s = dga.simplify()  # must not raise KeyError
+        assert len(s.gradings) == len(dga.gradings)  # no eligible pivot -> no-op
+        # Same structure over Z/2 (list-of-monomials path).
+        diff_z2 = [[[2], [3, 1]], [], [], [[3, 2]]]
+        dga2 = DGA.abstract(
+            gradings=[2, 1, 1, 2], differential=diff_z2,
+            ring=GroundRing.Z2, rot=0, num_components=1,
+        )
+        s2 = dga2.simplify()  # must not raise KeyError
+        assert len(s2.gradings) == len(dga2.gradings)
+
+
+# ---------------------------------------------------------------------------
+# Section 9d: DGA.simplify() atlas-wide invariance sweep (empirically bounded)
+# ---------------------------------------------------------------------------
+# Crossing-number cutoffs below were determined empirically, not guessed: for
+# each (ring, grading) combination, crossing number n was swept upward from 3,
+# accumulating wall-clock time, until cumulative time exceeded an 8s-per-bucket
+# budget. The cost is a cliff, not a gradient -- e.g. graded Z/2 costs 1.3s
+# cumulative through n=6 but 57s at n=7 alone (a handful of expensive
+# 7-crossing diagrams); ungraded Z/2 costs 4.9s through n=6 but 159s at n=7
+# (3 of those diagrams didn't even finish in 15s each); graded Z/3 costs 0.17s
+# through n=4 but 13.8s at n=5 alone -- graded Z/3 is extended to n=5 anyway
+# (user call: the extra ~14s is acceptable). The three cutoffs below (6, 6, 5)
+# total ~20s cumulative, still under a 30s budget for the whole sweep.
+
+def _crossing_number(atlas_name: str) -> int:
+    m = re.match(r'm?K(\d+)[_n]', atlas_name)
+    assert m is not None
+    return int(m.group(1))
+
+
+def _atlas_legs_up_to(max_crossing: int) -> list[Leg]:
+    """Every individual Leg representative in ATLAS with crossing number <= max_crossing."""
+    legs = []
+    for name, reps in ATLAS.items():
+        if _crossing_number(name) > max_crossing:
+            continue
+        if len(reps) == 1:
+            legs.append(Leg(name))
+        else:
+            for i in range(len(reps)):
+                legs.append(Leg(f'{name}.{i}'))
+    return legs
+
+
+class TestDGASimplifyAtlasSweep:
+    """Same invariance property as TestDGASimplify.test_invariance_z2/_zp, swept
+    over the atlas instead of a few hand-picked diagrams. Diagrams for which
+    grading_mod is out of domain (ValueError) or whose augmentation search space
+    is too large (AugSearchLimitError) are skipped, not failed -- see the module
+    comment above for why the crossing-number cutoffs stop where they do."""
+
+    def _check(self, leg: Leg, ring: GroundRing, gm: int) -> None:
+        dga = leg.dga(ring)
+        try:
+            orig = dga.all_lin_hom(grading_mod=gm)
+        except (ValueError, AugSearchLimitError):
+            return
+        s = dga.simplify()
+        assert {frozenset(p.items()) for p in s.all_lin_hom(grading_mod=gm)} == \
+               {frozenset(p.items()) for p in orig}
+        if gm == 0 or gm % 2 == 1:  # aug_count undefined for even gm > 0
+            assert s.aug_count(grading_mod=gm) == pytest.approx(dga.aug_count(grading_mod=gm))
+        assert _lin_hom_summary_key(s.lin_hom_summary()) == _lin_hom_summary_key(dga.lin_hom_summary())
+
+    def test_graded_z2_through_6_crossings(self):
+        for leg in _atlas_legs_up_to(6):
+            self._check(leg, GroundRing.Z2, 0)
+
+    def test_ungraded_z2_through_6_crossings(self):
+        for leg in _atlas_legs_up_to(6):
+            self._check(leg, GroundRing.Z2, 1)
+
+    def test_graded_z3_through_5_crossings(self):
+        for leg in _atlas_legs_up_to(5):
+            self._check(leg, GroundRing.Zn(3), 0)
+
+
+# ---------------------------------------------------------------------------
 # Section 10: Leg construction and ring dispatch
 # ---------------------------------------------------------------------------
 
@@ -2403,6 +2593,55 @@ class TestAugSearchLimit:
         dga = Leg(ATLAS['K6_2'][0]).dga('Z3')
         augs = dga.augmentations(grading_mod=0, max_search=1)
         assert augs == []
+
+    def test_limit_enforced_on_cache_hit(self):
+        # max_search is a resource guard, not part of the augmentations cache key
+        # (the result is max_search-independent). A first call under a generous
+        # limit caches the result; a later, *stricter* call on the same key must
+        # still be checked against the cached search size, not silently bypassed.
+        dga = Leg(ATLAS['mK3_1'][0]).dga(GroundRing.Z2)
+        augs = dga.augmentations(grading_mod=0, max_search=None)  # populate cache
+        assert len(augs) == 10
+        with pytest.raises(AugSearchLimitError):
+            dga.augmentations(grading_mod=0, max_search=1)  # cache hit, still enforced
+        # And a stricter-but-sufficient limit on the cache hit still returns.
+        assert len(dga.augmentations(grading_mod=0, max_search=DEFAULT_AUG_SEARCH_LIMIT)) == 10
+
+    def test_default_limit_global_reassignable(self):
+        # Omitting max_search resolves DEFAULT_AUG_SEARCH_LIMIT at call time (via a
+        # sentinel default), so reassigning the module global takes effect -- it does
+        # not get frozen into the function's __defaults__ at import time.
+        import legendrian as _leg
+        saved = _leg.DEFAULT_AUG_SEARCH_LIMIT
+        try:
+            _leg.DEFAULT_AUG_SEARCH_LIMIT = 1  # absurdly strict
+            dga = Leg(ATLAS['mK3_1'][0]).dga(GroundRing.Z2)
+            with pytest.raises(AugSearchLimitError):
+                dga.augmentations(grading_mod=0)  # omitted -> resolves to the new global
+            # Explicit None still disables, regardless of the global.
+            assert len(dga.augmentations(grading_mod=0, max_search=None)) == 10
+        finally:
+            _leg.DEFAULT_AUG_SEARCH_LIMIT = saved
+
+    def test_all_lin_hom_forwards_max_search(self):
+        # all_lin_hom must be able to push a large search space through the limit
+        # (the documented workaround of pre-populating augmentations is no longer
+        # required) -- and a strict limit on the first computation must propagate.
+        dga = Leg(ATLAS['mK3_1'][0]).dga(GroundRing.Z2)
+        with pytest.raises(AugSearchLimitError):
+            dga.all_lin_hom(grading_mod=0, max_search=1)
+        fresh = Leg(ATLAS['mK3_1'][0]).dga(GroundRing.Z2)
+        assert fresh.all_lin_hom(grading_mod=0, max_search=None) == [{1: 1, 0: 2}]
+
+    def test_leg_shorthands_forward_max_search(self):
+        # The Leg-level convenience delegators forward max_search to the DGA methods.
+        leg = Leg(ATLAS['mK3_1'][0])
+        with pytest.raises(AugSearchLimitError):
+            leg.augmentations(grading_mod=0, max_search=1)
+        with pytest.raises(AugSearchLimitError):
+            leg.all_lin_hom(grading_mod=0, max_search=1)
+        assert len(leg.augmentations(grading_mod=0, max_search=None)) == 10
+        assert leg.all_lin_hom(grading_mod=0, max_search=None) == [{1: 1, 0: 2}]
 
 
 class TestAugReferenceBulk:

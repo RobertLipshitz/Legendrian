@@ -210,6 +210,14 @@ DEFAULT_GROUND_RING: GroundRing = GroundRing.Z2
 # results for knots with larger search spaces.
 DEFAULT_AUG_SEARCH_LIMIT: int = 10**8
 
+# Sentinel for the `max_search` default. Distinguishes "caller omitted
+# max_search" (resolve to the *current* module-level DEFAULT_AUG_SEARCH_LIMIT at
+# call time) from an explicit `max_search=None` (disable the limit). Binding
+# DEFAULT_AUG_SEARCH_LIMIT directly as the default value would freeze 10**8 into
+# the function object at definition time, so reassigning the module global after
+# import would have no effect; the sentinel reads the global on each call.
+_USE_DEFAULT_AUG_LIMIT: Optional[int] = object()  # type: ignore[assignment]
+
 
 class AugSearchLimitError(RuntimeError):
     """Raised by DGA.augmentations() when the brute-force search space exceeds
@@ -656,6 +664,249 @@ def _format_ruling(poly: Dict[int, int]) -> str:
         c = poly[power]
         terms.append(f"z^{power}" if c == 1 else f"{c}*z^{power}")
     return " + ".join(terms)
+
+
+# --- Polynomial arithmetic on the (word, exp) -> coeff format, used by DGA.simplify ---
+
+def _poly_reduce(poly: Dict[tuple, int], ring: GroundRing) -> Dict[tuple, int]:
+    """Drop zero coefficients; reduce mod ring.modulus for Z/n (no-op for Z[lambda])."""
+    n = ring.modulus
+    if n == 0:
+        return {k: v for k, v in poly.items() if v != 0}
+    return {k: v % n for k, v in poly.items() if v % n != 0}
+
+
+def _poly_add(p1: Dict[tuple, int], p2: Dict[tuple, int], ring: GroundRing) -> Dict[tuple, int]:
+    """p1 + p2, as polynomials in the (word, exp) -> coeff format."""
+    result = dict(p1)
+    for k, v in p2.items():
+        result[k] = result.get(k, 0) + v
+    return _poly_reduce(result, ring)
+
+
+def _mono_mul(m1: tuple, m2: tuple) -> tuple:
+    """Concatenation product of two ((word, exp), coeff) monomials."""
+    (w1, e1), c1 = m1
+    (w2, e2), c2 = m2
+    return (w1 + w2, tuple(a + b for a, b in zip(e1, e2))), c1 * c2
+
+
+def _poly_mul(p1: Dict[tuple, int], p2: Dict[tuple, int], ring: GroundRing) -> Dict[tuple, int]:
+    """Non-commutative product p1 * p2 (word concatenation; lambda exponents add)."""
+    result: Dict[tuple, int] = {}
+    for k1, c1 in p1.items():
+        for k2, c2 in p2.items():
+            key, coeff = _mono_mul((k1, c1), (k2, c2))
+            result[key] = result.get(key, 0) + coeff
+    return _poly_reduce(result, ring)
+
+
+def _poly_scale(poly: Dict[tuple, int], exp: tuple, coeff: int, ring: GroundRing) -> Dict[tuple, int]:
+    """poly * (coeff * lambda^exp), as a scalar multiple."""
+    result: Dict[tuple, int] = {}
+    for (w, e), c in poly.items():
+        key = (w, tuple(a + b for a, b in zip(e, exp)))
+        result[key] = result.get(key, 0) + c * coeff
+    return _poly_reduce(result, ring)
+
+
+def _apply_phi(poly: Dict[tuple, int], x: int, y: int, Y: Dict[tuple, int], ring: GroundRing) -> Dict[tuple, int]:
+    """Image of poly under the algebra map x -> 0, y -> Y, other generators fixed."""
+    result: Dict[tuple, int] = {}
+    for (word, exp), coeff in poly.items():
+        if x in word:
+            continue
+        zero_exp = tuple(0 for _ in exp)
+        acc: Dict[tuple, int] = {((), exp): coeff}
+        for g in word:
+            factor = Y if g == y else {((g,), zero_exp): 1}
+            acc = _poly_mul(acc, factor, ring)
+        result = _poly_add(result, acc, ring)
+    return result
+
+
+def _is_unit(coeff: int, ring: GroundRing) -> bool:
+    """True iff coeff is a unit of ring (+-1 for Z[lambda]; coprime to n for Z/n)."""
+    if ring == GroundRing.ZLAMBDA:
+        return coeff in (1, -1)
+    return gcd(coeff % ring.modulus, ring.modulus) == 1
+
+
+def _inv_unit(coeff: int, ring: GroundRing) -> int:
+    """Multiplicative inverse of a unit coeff of ring."""
+    if ring == GroundRing.ZLAMBDA:
+        return coeff  # +-1 is self-inverse
+    return pow(coeff, -1, ring.modulus)
+
+
+def _find_simplify_pivot(diff: Dict[int, Dict[tuple, int]], alive: set, ring: GroundRing):
+    """First eligible (x, y) pivot for simplify()'s (word, exp) dict path, else None.
+
+    x: a generator with no constant term in diff[x].
+    y: a generator occurring in diff[x] in exactly one monomial -- the "y not
+       in u" termination guard -- that monomial being (y,) with a unit coefficient.
+    Returns (x, y, exp, coeff) for that monomial's exponent vector and coefficient.
+    """
+    for x in sorted(alive):
+        poly = diff[x]
+        if any(not word for word, exp in poly):
+            continue
+        occurrences: Dict[int, list] = {}
+        for (word, exp), coeff in poly.items():
+            for g in set(word):
+                occurrences.setdefault(g, []).append((word, exp, coeff))
+        if x in occurrences:
+            # x in u: Y would carry x, leaving a dangling reference to a
+            # deleted generator (x not in u is automatic for geometric DGAs via
+            # the action filtration, but guard it for abstract inputs).
+            continue
+        for y in sorted(occurrences):
+            if y == x:
+                continue
+            monos = occurrences[y]
+            if len(monos) != 1:
+                continue
+            word, exp, coeff = monos[0]
+            if word == (y,) and _is_unit(coeff, ring):
+                return x, y, exp, coeff
+    return None
+
+
+def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: GroundRing,
+                         verbose: bool = False):
+    """Greedy algebraic handle cancellation on the (word, exp) -> coeff format.
+
+    Returns (new_gradings, new_diff_list) for the surviving generators,
+    renumbered 1..k in increasing order of original generator number.
+    """
+    n = len(diff_list)
+    alive = set(range(1, n + 1))
+    diff = {g: dict(diff_list[g - 1]) for g in alive}
+
+    while True:
+        pivot = _find_simplify_pivot(diff, alive, ring)
+        if pivot is None:
+            break
+        x, y, exp, coeff = pivot
+        u = {k: v for k, v in diff[x].items() if k != ((y,), exp)}
+        scale_exp = tuple(-e for e in exp)
+        scale_coeff = -_inv_unit(coeff, ring)
+        Y = _poly_scale(u, scale_exp, scale_coeff, ring)
+        del diff[x]
+        del diff[y]
+        alive.discard(x)
+        alive.discard(y)
+        for z in alive:
+            gens_z = {g for word, _ in diff[z] for g in word}
+            if x in gens_z or y in gens_z:
+                diff[z] = _apply_phi(diff[z], x, y, Y, ring)
+        if verbose:
+            print(f'simplify: cancelled generators ({x}, {y})')
+
+    survivors = sorted(alive)
+    remap = {old: i + 1 for i, old in enumerate(survivors)}
+    new_gradings = [gradings[old - 1] for old in survivors]
+    new_diff = [
+        {(tuple(remap[g] for g in word), exp): c for (word, exp), c in diff[old].items()}
+        for old in survivors
+    ]
+    return new_gradings, new_diff
+
+
+# --- Z/2 analogue of the above, on the native list-of-monomials format ---
+
+def _z2_normalize(monomials: Iterable[list]) -> set:
+    """Reduce a Z/2 list-of-monomials poly to the set of monomials of odd multiplicity."""
+    counts = Counter(tuple(m) for m in monomials)
+    return {word for word, k in counts.items() if k % 2 == 1}
+
+
+def _z2_poly_mul(p1: set, p2: set) -> set:
+    """Concatenation product over Z/2 (word concatenation; mod-2 cancellation)."""
+    result: set = set()
+    for w1 in p1:
+        for w2 in p2:
+            w = w1 + w2
+            if w in result:
+                result.discard(w)
+            else:
+                result.add(w)
+    return result
+
+
+def _z2_apply_phi(poly: set, x: int, y: int, Y: set) -> set:
+    """Image of a Z/2 poly under the algebra map x -> 0, y -> Y, other generators fixed."""
+    result: set = set()
+    for word in poly:
+        if x in word:
+            continue
+        acc = {()}
+        for g in word:
+            factor = Y if g == y else {(g,)}
+            acc = _z2_poly_mul(acc, factor)
+        result ^= acc
+    return result
+
+
+def _find_z2_simplify_pivot(diff: Dict[int, set], alive: set):
+    """First eligible (x, y) pivot for simplify()'s Z/2 path, else None."""
+    for x in sorted(alive):
+        poly = diff[x]
+        if () in poly:
+            continue
+        occurrences: Dict[int, list] = {}
+        for word in poly:
+            for g in set(word):
+                occurrences.setdefault(g, []).append(word)
+        if x in occurrences:
+            # x in u: Y would carry x, leaving a dangling reference to a
+            # deleted generator (see _find_simplify_pivot).
+            continue
+        for y in sorted(occurrences):
+            if y == x:
+                continue
+            words = occurrences[y]
+            if len(words) == 1 and words[0] == (y,):
+                return x, y
+    return None
+
+
+def _simplify_z2_diff(diff_list: List[list], gradings: List[int], verbose: bool = False):
+    """Greedy algebraic handle cancellation on the Z/2 list-of-monomials format.
+
+    Z/2 has no lambda, and its only unit is 1, so every nonzero coefficient is
+    automatically a unit -- "coefficient" reduces to set membership mod 2.
+    Returns (new_gradings, new_diff_list) for the surviving generators.
+    """
+    n = len(diff_list)
+    alive = set(range(1, n + 1))
+    diff = {g: _z2_normalize(diff_list[g - 1]) for g in alive}
+
+    while True:
+        pivot = _find_z2_simplify_pivot(diff, alive)
+        if pivot is None:
+            break
+        x, y = pivot
+        Y = diff[x] - {(y,)}
+        del diff[x]
+        del diff[y]
+        alive.discard(x)
+        alive.discard(y)
+        for z in alive:
+            gens_z = {g for word in diff[z] for g in word}
+            if x in gens_z or y in gens_z:
+                diff[z] = _z2_apply_phi(diff[z], x, y, Y)
+        if verbose:
+            print(f'simplify: cancelled generators ({x}, {y})')
+
+    survivors = sorted(alive)
+    remap = {old: i + 1 for i, old in enumerate(survivors)}
+    new_gradings = [gradings[old - 1] for old in survivors]
+    new_diff = [
+        sorted([remap[g] for g in word] for word in diff[old])
+        for old in survivors
+    ]
+    return new_gradings, new_diff
 
 
 # ============================================================
@@ -1379,14 +1630,16 @@ class Leg:
         self,
         grading_mod: int = 0,
         modulus: int = 2,
+        max_search: Optional[int] = _USE_DEFAULT_AUG_LIMIT,
     ) -> List['Augmentation']:
         """
         All augmentations over Z/modulus.
         Delegates to self.dga(Z/modulus).augmentations(grading_mod).
         grading_mod: 0 = Z-graded, 1 = ungraded, n >= 2 = Z/n-graded.
+        max_search: forwarded to DGA.augmentations (see its docstring).
         """
         ring = GroundRing.Z2 if modulus == 2 else GroundRing.Zn(modulus)
-        return self.dga(ring).augmentations(grading_mod=grading_mod)
+        return self.dga(ring).augmentations(grading_mod=grading_mod, max_search=max_search)
 
     @staticmethod
     def _propagate_rulings(crossings_with_indices, sw: set, p: int,
@@ -1525,14 +1778,17 @@ class Leg:
         grading_mod: int = 0,
         modulus: int = 2,
         as_str: bool = False,
+        max_search: Optional[int] = _USE_DEFAULT_AUG_LIMIT,
     ):
         """
         Set of distinct Poincaré-Chekanov polynomials over all augmentations.
         Delegates to self.dga(Z/modulus).all_lin_hom(grading_mod).
         Returns List[Dict[int,int]], or List[str] if as_str=True.
+        max_search: forwarded to DGA.all_lin_hom / augmentations (see their docstrings).
         """
         ring = GroundRing.Z2 if modulus == 2 else GroundRing.Zn(modulus)
-        return self.dga(ring).all_lin_hom(grading_mod=grading_mod, as_str=as_str)
+        return self.dga(ring).all_lin_hom(grading_mod=grading_mod, as_str=as_str,
+                                          max_search=max_search)
 
     # --- Visualization ---
 
@@ -1901,6 +2157,7 @@ class DGA:
         self._num_components: Optional[int] = None
         self.names: Optional[List[str]] = None
         self._augmentations_cache: Dict[tuple, List['Augmentation']] = {}
+        self._aug_search_size_cache: Dict[tuple, int] = {}
         self._lin_hom_cache: Dict[int, List[Tuple[Dict[int, int], 'Augmentation']]] = {}
         self._lin_hom_summary_cache: Optional[Dict[int, List[Tuple[Dict[int, int], 'Augmentation']]]] = None
 
@@ -1924,6 +2181,7 @@ class DGA:
         self._num_components = num_components
         self.names = names
         self._augmentations_cache = {}
+        self._aug_search_size_cache = {}
         self._lin_hom_cache = {}
         self._lin_hom_summary_cache = None
         return self
@@ -2205,7 +2463,7 @@ class DGA:
         grading_mod: int = 0,
         lambda_values: Optional[Dict[int, int]] = None,
         algorithm: str = 'auto',
-        max_search: Optional[int] = DEFAULT_AUG_SEARCH_LIMIT,
+        max_search: Optional[int] = _USE_DEFAULT_AUG_LIMIT,
     ) -> List['Augmentation']:
         """
         All augmentations of this DGA over self.ring.
@@ -2234,9 +2492,13 @@ class DGA:
         per-variable ranges over the free variables.  The cost per candidate is
         roughly 18 ns (Z/2) or ~1 µs (Z/n for any prime n).  If the residual
         space exceeds max_search, AugSearchLimitError is raised before any
-        brute-force work is done.  Defaults to DEFAULT_AUG_SEARCH_LIMIT (10**8).
-        Pass max_search=None to disable the check entirely.
+        brute-force work is done.  When omitted, resolves to the current value of
+        the module global DEFAULT_AUG_SEARCH_LIMIT (10**8) at call time, so
+        reassigning that global after import takes effect.  Pass max_search=None
+        to disable the check entirely.
         """
+        if max_search is _USE_DEFAULT_AUG_LIMIT:
+            max_search = DEFAULT_AUG_SEARCH_LIMIT
         if algorithm not in ('auto', 'zn'):
             raise ValueError(f"algorithm must be 'auto' or 'zn', got {algorithm!r}")
         if self.ring == GroundRing.ZLAMBDA:
@@ -2364,6 +2626,7 @@ class DGA:
                 search_size = 1
                 for v in free_keys:
                     search_size *= len(var_ranges[v])
+                self._aug_search_size_cache[cache_key] = search_size
                 if max_search is not None and search_size > max_search:
                     raise AugSearchLimitError(
                         f"Z/{n} augmentation search space after linear pre-reduction "
@@ -2444,6 +2707,7 @@ class DGA:
                         if _p_red:
                             _d_free.append(_p_red)
                     search_size = 1 << len(_free_int)
+                    self._aug_search_size_cache[cache_key] = search_size
                     if max_search is not None and search_size > max_search:
                         raise AugSearchLimitError(
                             f"Z/2 augmentation search space after constraint propagation "
@@ -2478,6 +2742,18 @@ class DGA:
             self._augmentations_cache[cache_key] = [
                 Augmentation(a, self, grading_mod) for a in raw
             ]
+        # max_search is a resource guard, not part of cache_key (the result is
+        # max_search-independent). Re-check it on every call -- including cache
+        # hits -- against the cached search size, so a later, stricter max_search
+        # is still honored rather than silently bypassed by the cache. (Trivial
+        # cases that returned before computing a search size cache nothing here;
+        # their effective search size is 0.)
+        search_size = self._aug_search_size_cache.get(cache_key, 0)
+        if max_search is not None and search_size > max_search:
+            raise AugSearchLimitError(
+                f"augmentation search space is {search_size:,}, which exceeds "
+                f"max_search={max_search:,}. Pass max_search=None to disable."
+            )
         return self._augmentations_cache[cache_key]
 
     def lin_diff(self, augmentation: 'Augmentation', n: int = 1) -> List[List[List[int]]]:
@@ -2708,11 +2984,18 @@ class DGA:
                     for m, pairs in self._lin_hom_summary_cache.items()}
         return self._lin_hom_summary_cache
 
-    def all_lin_hom(self, grading_mod: int = 0, as_str: bool = False):
+    def all_lin_hom(self, grading_mod: int = 0, as_str: bool = False,
+                    max_search: Optional[int] = _USE_DEFAULT_AUG_LIMIT):
         """
         Set of distinct Poincaré-Chekanov polynomials over all augmentations.
         Cached per grading_mod.  Not supported for Z[λ].
         Returns List[Dict[int,int]], or List[str] if as_str=True.
+
+        max_search: forwarded to augmentations() (see its docstring) when the
+        underlying augmentation set has to be computed -- pass max_search=None to
+        push through DEFAULT_AUG_SEARCH_LIMIT on a large search space.  Because
+        the result is cached per grading_mod (and is max_search-independent), this
+        only affects the first computation for a given grading_mod.
         """
         if self.ring == GroundRing.ZLAMBDA:
             raise NotImplementedError('all_lin_hom not implemented over Z[λ]')
@@ -2738,7 +3021,7 @@ class DGA:
                 results.sort(key=lambda pair: sorted(pair[0].items()))
                 self._lin_hom_cache[grading_mod] = results
             else:
-                augms = self.augmentations(grading_mod=grading_mod)
+                augms = self.augmentations(grading_mod=grading_mod, max_search=max_search)
                 seen2, results2 = set(), []
                 for augm_obj in augms:
                     poly = self._lin_hom_as_dict(augm_obj, grading_mod)
@@ -2852,6 +3135,35 @@ class DGA:
                         terms.append(s)
                     entry = " + ".join(terms) if terms else "0"
                 print(f'  d(a[{i + 1}]) = {entry}')
+
+    def simplify(self, verbose: bool = False) -> 'DGA':
+        """
+        Simplify this DGA by algebraic handle cancellation (stable tame equivalence).
+
+        Repeatedly finds a generator x with no constant term in d(x), and a
+        generator y occurring in d(x) in exactly one monomial -- namely (y,)
+        with a unit coefficient c*lambda^e -- then eliminates the pair (x, y)
+        via the algebra map x -> 0, y -> Y := -(c*lambda^e)^-1 * (d(x) - c*lambda^e*y),
+        other generators fixed. Stops when no such pivot remains.
+
+        Strictly non-mutating: never edits self.differential/self.gradings, since
+        Leg.dga(ring) caches and shares the geometric DGA across callers. Returns
+        a new, Leg-less DGA (DGA.abstract(...)) -- the existing augmentations,
+        all_lin_hom, lin_hom_summary, aug_count, check_d_squared all work on it
+        directly.
+        """
+        if self.ring == GroundRing.Z2:
+            new_gradings, new_diff = _simplify_z2_diff(self.differential, self.gradings, verbose=verbose)
+        else:
+            new_gradings, new_diff = _simplify_dict_diff(self.differential, self.gradings, self.ring,
+                                                           verbose=verbose)
+        return DGA.abstract(
+            gradings=new_gradings,
+            differential=new_diff,
+            ring=self.ring,
+            rot=self.rot,
+            num_components=self.num_components,
+        )
 
 
 # ============================================================
