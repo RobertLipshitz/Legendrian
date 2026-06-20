@@ -309,16 +309,31 @@ def _rank_zn(mat, n) -> int:
     return len(pivots)
 
 
+def _term_type(word: tuple):
+    """Classify a word for _linear_presolve_zn's linear/nonlinear split:
+    'const' (empty word), 'gen' (a single chord letter), ('lambda', c) (a single
+    bare basepoint letter t_c^1 -- power exactly 1), or None (nonlinear: multiple
+    letters, λ^k with |k|>1, λ⁻¹, or λ×generator)."""
+    if len(word) == 0:
+        return 'const'
+    if len(word) == 1:
+        letter = word[0]
+        if isinstance(letter, int):
+            return 'gen'
+        _, c, k = letter
+        return ('lambda', c) if k == 1 else None
+    return None
+
+
 def _linear_presolve_zn(conditions, all_vars, n):
     """
     Gaussian elimination pre-reduction for Z/p (p prime) augmentation search.
 
     Extracts purely linear conditions — those where every term is a constant
-    ``((), zero_exp)``, a single generator ``((gi,), zero_exp)``, or a bare
-    lambda ``((), e_c)`` (the unit vector at component c) — and row-reduces
-    the resulting augmented system [A | b] over Z/p. Everything else (products,
-    λ^k with |k|>1, λ⁻¹, λ×generator) is nonlinear and excluded; it falls
-    through to brute force.
+    ``()``, a single generator ``(gi,)``, or a bare lambda ``(('lambda', c, 1),)``
+    — and row-reduces the resulting augmented system [A | b] over Z/p. Everything
+    else (products, λ^k with |k|>1, λ⁻¹, λ×generator) is nonlinear and excluded;
+    it falls through to brute force.
 
     Returns None if the linear subsystem is inconsistent (certifying no
     augmentations exist).
@@ -331,26 +346,14 @@ def _linear_presolve_zn(conditions, all_vars, n):
     num_vars = len(all_vars)
     var_idx = {v: i for i, v in enumerate(all_vars)}
 
-    def _term_type(word, exp):
-        nz = [(c, e) for c, e in enumerate(exp) if e != 0]
-        if not nz:
-            if len(word) == 0:
-                return 'const'
-            if len(word) == 1:
-                return 'gen'
-            return None
-        if len(word) == 0 and len(nz) == 1 and nz[0][1] == 1:
-            return ('lambda', nz[0][0])
-        return None
-
     rows = []
     for cond in conditions:
         if not cond:
             continue
         row = [0] * (num_vars + 1)
         linear = True
-        for word, exp, coeff in cond:
-            t = _term_type(word, exp)
+        for word, coeff in cond:
+            t = _term_type(word)
             if t is None:
                 linear = False
                 break
@@ -400,38 +403,35 @@ def _substitute_conds_zn(conditions, fixed, n):
     Returns simplified conditions; zero-coefficient terms are dropped.
     Conditions that become empty (0 = 0) are kept as [] — harmless for
     _linear_presolve_zn.  Conditions that reduce to a nonzero constant are
-    kept as [( (), zero_exp, c )] so that _linear_presolve_zn detects
-    inconsistency.
+    kept as [((), c)] so that _linear_presolve_zn detects inconsistency.
     """
     result = []
     for cond in conditions:
-        merged = {}
-        for word, exp, coeff in cond:
+        merged: Dict[tuple, int] = {}
+        for word, coeff in cond:
             new_coeff = coeff
             new_word = []
-            for g in word:
-                if g in fixed:
-                    new_coeff = (new_coeff * fixed[g]) % n
-                    if new_coeff == 0:
-                        break
+            for letter in word:
+                if new_coeff == 0:
+                    break
+                if isinstance(letter, int):
+                    if letter in fixed:
+                        new_coeff = (new_coeff * fixed[letter]) % n
+                    else:
+                        new_word.append(letter)
                 else:
-                    new_word.append(g)
+                    _, c, k = letter
+                    lam_key = ('lambda', c)
+                    if lam_key in fixed:
+                        lam_val = fixed[lam_key]
+                        new_coeff = 0 if lam_val == 0 else (new_coeff * pow(lam_val, k, n)) % n
+                    else:
+                        new_word.append(letter)
             if new_coeff == 0:
                 continue
-            new_exp = list(exp)
-            for c, e in enumerate(exp):
-                if e and ('lambda', c) in fixed:
-                    lam_val = fixed[('lambda', c)]
-                    if lam_val == 0:
-                        new_coeff = 0
-                        break
-                    new_coeff = (new_coeff * pow(lam_val, e, n)) % n
-                    new_exp[c] = 0
-            if new_coeff == 0:
-                continue
-            key = (tuple(new_word), tuple(new_exp))
+            key = _normalize_word(tuple(new_word))
             merged[key] = (merged.get(key, 0) + new_coeff) % n
-        result.append([(w, e, c) for (w, e), c in merged.items() if c != 0])
+        result.append([(w, c) for w, c in merged.items() if c != 0])
     return result
 
 
@@ -472,17 +472,13 @@ def _iterative_presolve_zn(conditions, all_vars, n):
                 for cond in current_conds:
                     if len(cond) != 2:
                         continue
-                    has_unit_const = any(
-                        w == () and not any(e) and c % 2 == 1
-                        for w, e, c in cond
-                    )
+                    has_unit_const = any(word == () and c % 2 == 1 for word, c in cond)
                     if not has_unit_const:
                         continue
-                    prod_terms = [(w, e, c) for w, e, c in cond
-                                  if not (w == () and not any(e))]
+                    prod_terms = [(w, c) for w, c in cond if w != ()]
                     if len(prod_terms) == 1:
-                        w, e, c = prod_terms[0]
-                        if not any(e) and c % 2 == 1 and all(g in free_set for g in w):
+                        w, c = prod_terms[0]
+                        if c % 2 == 1 and all(isinstance(g, int) and g in free_set for g in w):
                             for g in w:
                                 new_fixed[g] = 1
 
@@ -592,13 +588,19 @@ def _lin_diff_mat_f2(domain, rng, ld_out):
              for dg in domain] for rg in rng]
 
 
-def _lam_factor(exp: Tuple[int, ...], augm_dict: dict, p: int) -> int:
-    """Z/p value of λ^exp = Π_c λ_c^{exp[c]} under augm_dict's λ_c values."""
-    factor = 1
-    for c, e in enumerate(exp):
-        if e:
-            factor = (factor * pow(augm_dict.get(('lambda', c), 1), e, p)) % p
-    return factor
+def _letter_grading(letter, gr: List[int]) -> int:
+    """Grading of one word letter: gr[g-1] for a chord g, 0 for any basepoint power
+    (basepoint letters have degree 0 regardless of power)."""
+    return gr[letter - 1] if isinstance(letter, int) else 0
+
+
+def _eval_letter(letter, augm_dict: dict, p: int) -> int:
+    """ε(letter) mod p: a chord generator evaluates via augm_dict; a basepoint
+    power ('lambda', c, k) evaluates to ε(t_c)^k via augm_dict[('lambda', c)]."""
+    if isinstance(letter, int):
+        return augm_dict.get(letter, 0)
+    _, c, k = letter
+    return pow(augm_dict[('lambda', c)], k, p)
 
 
 def _lin_diff_mat_zp(domain, rng, zn_d, augm_dict, p):
@@ -606,14 +608,13 @@ def _lin_diff_mat_zp(domain, rng, zn_d, augm_dict, p):
     rng_idx = {g: i for i, g in enumerate(rng)}
     mat = [[0] * len(domain) for _ in range(len(rng))]
     for col, gen_d in enumerate(domain):
-        for (word, exp), coeff in zn_d[gen_d - 1].items():
-            lam_factor = _lam_factor(exp, augm_dict, p)
+        for word, coeff in zn_d[gen_d - 1].items():
             for pos, a in enumerate(word):
                 if a in rng_idx:
-                    prod = (coeff * lam_factor) % p
-                    for li, b_gen in enumerate(word):
+                    prod = coeff % p
+                    for li, letter in enumerate(word):
                         if li != pos:
-                            prod = (prod * augm_dict.get(b_gen, 0)) % p
+                            prod = (prod * _eval_letter(letter, augm_dict, p)) % p
                     mat[rng_idx[a]][col] = (mat[rng_idx[a]][col] + prod) % p
     return mat
 
@@ -666,7 +667,37 @@ def _format_ruling(poly: Dict[int, int]) -> str:
     return " + ".join(terms)
 
 
-# --- Polynomial arithmetic on the (word, exp) -> coeff format, used by DGA.simplify ---
+# --- Noncommutative word algebra and polynomial arithmetic on the word -> coeff
+# format, used by DGA.simplify ---
+
+def _normalize_word(word: tuple) -> tuple:
+    """Enforce the only semi-free relations: merge adjacent same-component basepoint
+    powers (t_c^a * t_c^b = t_c^{a+b}), dropping the letter if the merged power is 0.
+    Chords and basepoints of different components never merge or reorder."""
+    result: list = []
+    for letter in word:
+        if (result and isinstance(letter, tuple) and isinstance(result[-1], tuple)
+                and letter[1] == result[-1][1]):
+            c = letter[1]
+            k = result[-1][2] + letter[2]
+            result.pop()
+            if k != 0:
+                result.append(('lambda', c, k))
+        else:
+            result.append(letter)
+    return tuple(result)
+
+
+def _word_mul(w1: tuple, w2: tuple) -> tuple:
+    """Concatenation product of two noncommutative words, then normalize."""
+    return _normalize_word(w1 + w2)
+
+
+def _invert_basepoint_word(word: tuple) -> tuple:
+    """Inverse of a word consisting entirely of basepoint letters: reverse the
+    letters and negate each power."""
+    return tuple(('lambda', c, -k) for _, c, k in reversed(word))
+
 
 def _poly_reduce(poly: Dict[tuple, int], ring: GroundRing) -> Dict[tuple, int]:
     """Drop zero coefficients; reduce mod ring.modulus for Z/n (no-op for Z[lambda])."""
@@ -677,49 +708,32 @@ def _poly_reduce(poly: Dict[tuple, int], ring: GroundRing) -> Dict[tuple, int]:
 
 
 def _poly_add(p1: Dict[tuple, int], p2: Dict[tuple, int], ring: GroundRing) -> Dict[tuple, int]:
-    """p1 + p2, as polynomials in the (word, exp) -> coeff format."""
+    """p1 + p2, as polynomials in the word -> coeff format."""
     result = dict(p1)
     for k, v in p2.items():
         result[k] = result.get(k, 0) + v
     return _poly_reduce(result, ring)
 
 
-def _mono_mul(m1: tuple, m2: tuple) -> tuple:
-    """Concatenation product of two ((word, exp), coeff) monomials."""
-    (w1, e1), c1 = m1
-    (w2, e2), c2 = m2
-    return (w1 + w2, tuple(a + b for a, b in zip(e1, e2))), c1 * c2
-
-
 def _poly_mul(p1: Dict[tuple, int], p2: Dict[tuple, int], ring: GroundRing) -> Dict[tuple, int]:
-    """Non-commutative product p1 * p2 (word concatenation; lambda exponents add)."""
+    """Non-commutative product p1 * p2 (word concatenation via _word_mul)."""
     result: Dict[tuple, int] = {}
-    for k1, c1 in p1.items():
-        for k2, c2 in p2.items():
-            key, coeff = _mono_mul((k1, c1), (k2, c2))
-            result[key] = result.get(key, 0) + coeff
-    return _poly_reduce(result, ring)
-
-
-def _poly_scale(poly: Dict[tuple, int], exp: tuple, coeff: int, ring: GroundRing) -> Dict[tuple, int]:
-    """poly * (coeff * lambda^exp), as a scalar multiple."""
-    result: Dict[tuple, int] = {}
-    for (w, e), c in poly.items():
-        key = (w, tuple(a + b for a, b in zip(e, exp)))
-        result[key] = result.get(key, 0) + c * coeff
+    for w1, c1 in p1.items():
+        for w2, c2 in p2.items():
+            key = _word_mul(w1, w2)
+            result[key] = result.get(key, 0) + c1 * c2
     return _poly_reduce(result, ring)
 
 
 def _apply_phi(poly: Dict[tuple, int], x: int, y: int, Y: Dict[tuple, int], ring: GroundRing) -> Dict[tuple, int]:
     """Image of poly under the algebra map x -> 0, y -> Y, other generators fixed."""
     result: Dict[tuple, int] = {}
-    for (word, exp), coeff in poly.items():
+    for word, coeff in poly.items():
         if x in word:
             continue
-        zero_exp = tuple(0 for _ in exp)
-        acc: Dict[tuple, int] = {((), exp): coeff}
+        acc: Dict[tuple, int] = {(): coeff}
         for g in word:
-            factor = Y if g == y else {((g,), zero_exp): 1}
+            factor = Y if g == y else {(g,): 1}
             acc = _poly_mul(acc, factor, ring)
         result = _poly_add(result, acc, ring)
     return result
@@ -740,21 +754,25 @@ def _inv_unit(coeff: int, ring: GroundRing) -> int:
 
 
 def _find_simplify_pivot(diff: Dict[int, Dict[tuple, int]], alive: set, ring: GroundRing):
-    """First eligible (x, y) pivot for simplify()'s (word, exp) dict path, else None.
+    """First eligible (x, y) pivot for simplify()'s word -> coeff dict path, else None.
 
-    x: a generator with no constant term in diff[x].
-    y: a generator occurring in diff[x] in exactly one monomial -- the "y not
-       in u" termination guard -- that monomial being (y,) with a unit coefficient.
-    Returns (x, y, exp, coeff) for that monomial's exponent vector and coefficient.
+    x: a generator with no constant term in diff[x] (no term with empty chord-content,
+       i.e. a term that is purely basepoint letters or literally empty).
+    y: a generator whose chord-content occurs in diff[x] in exactly one monomial -- the
+       "y not in u" termination guard -- that monomial's chord-content being exactly
+       [y] (basepoint letters may sandwich y on either side) with a unit coefficient.
+    Returns (x, y, lam_l, lam_r, coeff): lam_l/lam_r are the basepoint subwords found
+    to the left/right of y in that monomial.
     """
     for x in sorted(alive):
         poly = diff[x]
-        if any(not word for word, exp in poly):
+        if any(not any(isinstance(g, int) for g in word) for word in poly):
             continue
         occurrences: Dict[int, list] = {}
-        for (word, exp), coeff in poly.items():
-            for g in set(word):
-                occurrences.setdefault(g, []).append((word, exp, coeff))
+        for word, coeff in poly.items():
+            chords = {g for g in word if isinstance(g, int)}
+            for g in chords:
+                occurrences.setdefault(g, []).append((word, coeff))
         if x in occurrences:
             # x in u: Y would carry x, leaving a dangling reference to a
             # deleted generator (x not in u is automatic for geometric DGAs via
@@ -766,15 +784,18 @@ def _find_simplify_pivot(diff: Dict[int, Dict[tuple, int]], alive: set, ring: Gr
             monos = occurrences[y]
             if len(monos) != 1:
                 continue
-            word, exp, coeff = monos[0]
-            if word == (y,) and _is_unit(coeff, ring):
-                return x, y, exp, coeff
+            word, coeff = monos[0]
+            chord_positions = [i for i, g in enumerate(word) if isinstance(g, int)]
+            if len(chord_positions) != 1 or not _is_unit(coeff, ring):
+                continue
+            i = chord_positions[0]
+            return x, y, word[:i], word[i + 1:], coeff
     return None
 
 
 def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: GroundRing,
                          names: Optional[List[str]] = None, verbose: bool = False):
-    """Greedy algebraic handle cancellation on the (word, exp) -> coeff format.
+    """Greedy algebraic handle cancellation on the word -> coeff format.
 
     Returns (new_gradings, new_diff_list, new_names) for the surviving
     generators, renumbered 1..k in increasing order of original generator
@@ -790,17 +811,17 @@ def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: Ground
         pivot = _find_simplify_pivot(diff, alive, ring)
         if pivot is None:
             break
-        x, y, exp, coeff = pivot
-        u = {k: v for k, v in diff[x].items() if k != ((y,), exp)}
-        scale_exp = tuple(-e for e in exp)
+        x, y, lam_l, lam_r, coeff = pivot
+        u = {k: v for k, v in diff[x].items() if k != lam_l + (y,) + lam_r}
         scale_coeff = -_inv_unit(coeff, ring)
-        Y = _poly_scale(u, scale_exp, scale_coeff, ring)
+        Y = _poly_mul(_poly_mul({_invert_basepoint_word(lam_l): scale_coeff}, u, ring),
+                      {_invert_basepoint_word(lam_r): 1}, ring)
         del diff[x]
         del diff[y]
         alive.discard(x)
         alive.discard(y)
         for z in alive:
-            gens_z = {g for word, _ in diff[z] for g in word}
+            gens_z = {g for word in diff[z] for g in word}
             if x in gens_z or y in gens_z:
                 diff[z] = _apply_phi(diff[z], x, y, Y, ring)
         if verbose:
@@ -811,7 +832,8 @@ def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: Ground
     new_gradings = [gradings[old - 1] for old in survivors]
     new_names = [names[old - 1] for old in survivors] if names is not None else None
     new_diff = [
-        {(tuple(remap[g] for g in word), exp): c for (word, exp), c in diff[old].items()}
+        {tuple(remap[g] if isinstance(g, int) else g for g in word): c
+         for word, c in diff[old].items()}
         for old in survivors
     ]
     return new_gradings, new_diff, new_names
@@ -2143,8 +2165,8 @@ class DGA:
     ----------------------------------------
     dga.differential   native format for ring:
       Z2      list of list-of-monomials
-      ZLAMBDA list of (word_tuple, exp) → coeff dicts  (exp = integer exponent
-              vector of length num_components; λ_c^k contributes k at index c)
+      ZLAMBDA list of word → coeff dicts (word = tuple of letters, each a chord
+              int or a basepoint power ('lambda', c, k) meaning t_c^k)
       Z/p     same as ZLAMBDA format, integer coefficients reduced mod p
 
     Methods
@@ -2232,9 +2254,9 @@ class DGA:
         """
         DGA differential over Z[λ^±1].
         Returns a list (one entry per generator) of dicts mapping
-          (word_as_tuple, exp) -> integer_coefficient
-        where exp is an integer exponent vector of length num_components
-        (all-zero for a plain integer term, +1/-1 at component c for λ_c/λ_c^{-1}).
+          word -> integer_coefficient
+        where word is a tuple of letters, each either a chord (int) or a basepoint
+        power ('lambda', c, k) meaning t_c^k (c = 0-indexed component).
         Used by self.differential for both ZLAMBDA and Z/n rings.
         """
         b = self.leg.braid
@@ -2329,22 +2351,19 @@ class DGA:
                 bd[i] = [([], coeff)] + entry
             return bd[1:]
 
-        nc = self.leg.num_components
-        zero_exp = (0,) * nc
         result = []
         for terms in diff_enhanced():
             poly: Dict = {}
             assert terms is not None
             for word, coeff in terms:
-                key_word = tuple(word)
                 if isinstance(coeff, tuple):  # ('lambda', c) or ('lambda_inv', c)
+                    assert not word  # geometric λ is always a standalone constant
                     c = coeff[1]
                     sign = 1 if coeff[0] == 'lambda' else -1
-                    exp = tuple(sign if i == c else 0 for i in range(nc))
-                    k = (key_word, exp)
+                    k = (('lambda', c, sign),)
                     poly[k] = poly.get(k, 0) + 1
                 else:
-                    k = (key_word, zero_exp)
+                    k = tuple(word)
                     poly[k] = poly.get(k, 0) + coeff
             result.append({k: v for k, v in poly.items() if v != 0})
         return result
@@ -2359,12 +2378,12 @@ class DGA:
         follows [Ng03].
 
         Links are supported over all rings. For ZLAMBDA and Z/n the returned list of
-        dicts is keyed by (word, exp) with exp an integer exponent vector of length
-        num_components — nonzero at the basepoint cusp's component c (the choice of
-        sign depends on the cusp's orientation: lower-strand Maslov potential odd →
-        λ_c (+1), even → λ_c^{-1} (-1)); zero-vector for plain integer terms.
-        Z/n integer coefficients are reduced mod n; λ_c terms remain symbolic for
-        evaluation at augmentation time.
+        dicts is keyed by word, a tuple of letters each either a chord (int) or a
+        basepoint power ('lambda', c, k) meaning t_c^k at its position in the word
+        (c = 0-indexed component; the basepoint cusp's sign depends on the cusp's
+        orientation: lower-strand Maslov potential odd → λ_c (k=+1), even → λ_c^{-1}
+        (k=-1)). Z/n integer coefficients are reduced mod n; λ_c letters remain
+        symbolic for evaluation at augmentation time.
         """
         if self._differential is not None:
             return self._differential
@@ -2418,11 +2437,10 @@ class DGA:
             result = []
             for poly_dict in zd:
                 reduced: Dict[tuple, int] = {}
-                for (word, exp), coeff in poly_dict.items():
-                    key = (word, exp)
+                for word, coeff in poly_dict.items():
                     c = coeff % n
                     if c:
-                        reduced[key] = (reduced.get(key, 0) + c) % n
+                        reduced[word] = (reduced.get(word, 0) + c) % n
                 result.append({k: v for k, v in reduced.items() if v})
             self._differential = result
 
@@ -2451,22 +2469,21 @@ class DGA:
             d = self.differential
             gr = self.gradings
 
-            d_triples = [[(word, exp, coeff) for (word, exp), coeff in poly.items()]
-                         for poly in d]
-            for triples in d_triples:
-                count = {}
-                for word, lam, coeff in triples:
+            d_pairs = [list(poly.items()) for poly in d]
+            for pairs in d_pairs:
+                count: Dict[tuple, int] = {}
+                for word, coeff in pairs:
                     for pos, gen in enumerate(word):
+                        if not isinstance(gen, int):
+                            continue  # ∂t_c = 0: only chord positions differentiate
                         prefix = word[:pos]
                         suffix = word[pos + 1:]
                         right_sign = (-1) ** sum(
-                            gr[word[j] - 1] for j in range(pos + 1, len(word))
+                            _letter_grading(word[j], gr) for j in range(pos + 1, len(word))
                         )
-                        for d_word, d_lam, d_coeff in d_triples[gen - 1]:
-                            new_word = prefix + d_word + suffix
-                            new_lam = tuple(a + b for a, b in zip(lam, d_lam))
-                            key = (new_word, new_lam)
-                            count[key] = count.get(key, 0) + coeff * right_sign * d_coeff
+                        for d_word, d_coeff in d_pairs[gen - 1]:
+                            new_word = _word_mul(_word_mul(prefix, d_word), suffix)
+                            count[new_word] = count.get(new_word, 0) + coeff * right_sign * d_coeff
                 if any(v != 0 for v in count.values()):
                     return False
             return True
@@ -2605,19 +2622,20 @@ class DGA:
                 var_is_lambda = set(lambda_keys)
 
                 # Extract conditions from grade-1 differentials.
-                # Lambda_c terms have empty word (always pass the grade-0 filter).
+                # Basepoint letters in a word are units of degree 0, so they
+                # always pass the grade-0 filter (only chord letters are checked).
                 conditions = [
-                    [(w, exp, coeff) for (w, exp), coeff in zn_d[g1 - 1].items()
-                     if all(gi in grade0_set for gi in w)]
+                    [(w, coeff) for w, coeff in zn_d[g1 - 1].items()
+                     if all(gi in grade0_set for gi in w if isinstance(gi, int))]
                     for g1 in grade1_gens
                 ]
 
                 def eval_cond(poly_terms, augm_dict):
                     total = 0
-                    for word, exp, coeff in poly_terms:
-                        term = (coeff * _lam_factor(exp, augm_dict, n)) % n
-                        for gen in word:
-                            term = (term * augm_dict.get(gen, 0)) % n
+                    for word, coeff in poly_terms:
+                        term = coeff % n
+                        for letter in word:
+                            term = (term * _eval_letter(letter, augm_dict, n)) % n
                         total = (total + term) % n
                     return total
 
@@ -2627,12 +2645,10 @@ class DGA:
                 if _is_prime(n):
                     presolve_conds = list(conditions)
                     if lv_inner is not None:
-                        zero_exp = (0,) * num_comp
                         for c, v in lv_inner.items():
-                            lam_exp = tuple(1 if i == c else 0 for i in range(num_comp))
                             presolve_conds.append([
-                                ((), lam_exp, 1),
-                                ((), zero_exp, (n - v) % n),
+                                ((('lambda', c, 1),), 1),
+                                ((), (n - v) % n),
                             ])
                     presolve = _iterative_presolve_zn(presolve_conds, all_vars, n)
                     if presolve is None:
@@ -2687,7 +2703,7 @@ class DGA:
                         continue
                     _cnt = Counter(tuple(sorted(_m)) for _m in d[_i])
                     _ps_conds.append([
-                        (_w, (0,), 1) for _w, _v in _cnt.items()
+                        (_w, 1) for _w, _v in _cnt.items()
                         if _v % 2 == 1 and all(_g in _g0s_z2 for _g in _w)
                     ])
                 _ps = _iterative_presolve_zn(_ps_conds, _g0_z2, 2)
@@ -2750,9 +2766,7 @@ class DGA:
                                 raw.append(sorted(list(_pre_a1) + s))
             else:
                 d_zn = (
-                    [{(k, (0,) * num_comp): 1
-                      for k, v in Counter(tuple(m) for m in poly).items()
-                      if v % 2 == 1}
+                    [{k: 1 for k, v in Counter(tuple(m) for m in poly).items() if v % 2 == 1}
                      for poly in d]
                     if modulus == 2 else d
                 )
@@ -3105,19 +3119,20 @@ class DGA:
         Generators are labelled by self.names when set (e.g. simplify() carries
         through the original generator labels), otherwise as a[i].
         """
-        def format_lam(exp) -> str:
-            # 1-indexed component labels, e.g. λ_1^2 * λ_2⁻¹.
-            parts = []
-            for c, e in enumerate(exp):
-                if e == 0:
-                    continue
-                if e == 1:
-                    parts.append(f"λ_{c + 1}")
-                elif e == -1:
-                    parts.append(f"λ_{c + 1}⁻¹")
-                else:
-                    parts.append(f"λ_{c + 1}^{e}")
-            return " * ".join(parts)
+        def format_letter(letter) -> str:
+            # Chord: its generator label. Basepoint power ('lambda', c, k): λ_{c+1}
+            # (1-indexed component), e.g. λ_1^2, λ_2⁻¹.
+            if isinstance(letter, int):
+                return self._gen_label(letter)
+            _, c, k = letter
+            if k == 1:
+                return f"λ_{c + 1}"
+            if k == -1:
+                return f"λ_{c + 1}⁻¹"
+            return f"λ_{c + 1}^{k}"
+
+        def format_word(word) -> str:
+            return " * ".join(format_letter(g) for g in word) if word else "1"
 
         if self.ring == GroundRing.Z2:
             for i, poly in enumerate(self.differential):
@@ -3133,12 +3148,10 @@ class DGA:
                     entry = "0"
                 else:
                     terms = []
-                    for (word, exp), coeff in poly_dict.items():
+                    for word, coeff in poly_dict.items():
                         if coeff == 0:
                             continue
-                        mon = " * ".join(self._gen_label(k) for k in word) if word else "1"
-                        lsym = format_lam(exp)
-                        body = f"{lsym} * {mon}" if lsym and mon != "1" else lsym or mon
+                        body = format_word(word)
                         s = (body if coeff == 1 else f"-{body}" if coeff == -1
                              else f"{coeff}*{body}")
                         terms.append(s)
@@ -3151,12 +3164,10 @@ class DGA:
                     entry = "0"
                 else:
                     terms = []
-                    for (word, exp), coeff in poly_dict.items():
+                    for word, coeff in poly_dict.items():
                         if coeff == 0:
                             continue
-                        mon = " * ".join(self._gen_label(k) for k in word) if word else "1"
-                        lsym = format_lam(exp)
-                        body = f"{lsym} * {mon}" if lsym and mon != "1" else lsym or mon
+                        body = format_word(word)
                         s = body if coeff == 1 else f"{coeff}*{body}"
                         terms.append(s)
                     entry = " + ".join(terms) if terms else "0"

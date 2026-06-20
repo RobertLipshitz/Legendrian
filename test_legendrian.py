@@ -591,20 +591,39 @@ class TestZDiff:
 
     def test_trefoil_zdiff_cusp_has_lambda(self):
         zd = Leg(TREFOIL).dga('Zlambda').differential
-        has_lambda = any(any(e == 1 for e in exp) for (_, exp) in zd[-1])
+        has_lambda = any(
+            isinstance(letter, tuple) and letter[2] == 1
+            for word in zd[-1] for letter in word
+        )
         assert has_lambda
 
     def test_link_zlambda_two_lambda_kinds(self):
         d = Leg(LINK_2, maslov=[0, 0]).dga('Zlambda').differential
-        exps = {exp for entry in d for (_, exp) in entry}
-        assert any(exp[0] == 1 for exp in exps)
-        assert any(exp[1] == 1 for exp in exps)
+        basepoints = {letter for entry in d for word in entry for letter in word
+                      if isinstance(letter, tuple)}
+        assert any(c == 0 and k == 1 for _, c, k in basepoints)
+        assert any(c == 1 and k == 1 for _, c, k in basepoints)
 
     def test_zn_differential_link_symbolic(self):
         d = Leg(LINK_2, maslov=[0, 0]).dga('Z3').differential
-        exps = {exp for entry in d for (_, exp) in entry}
-        assert any(exp[0] == 1 for exp in exps)
-        assert any(exp[1] == 1 for exp in exps)
+        basepoints = {letter for entry in d for word in entry for letter in word
+                      if isinstance(letter, tuple)}
+        assert any(c == 0 and k == 1 for _, c, k in basepoints)
+        assert any(c == 1 and k == 1 for _, c, k in basepoints)
+
+    def test_atlas_basepoint_letters_always_standalone(self):
+        """Geometric invariant the noncommutative migration must preserve: every
+        basepoint letter comes from a right-cusp constant term and so never
+        multiplies a nonempty chord word (only simplify()'s destabilization can
+        create a mixed word -- see test_two_sided_destabilization)."""
+        for name, braids in ATLAS.items():
+            for b in braids:
+                d = Leg(b).dga('Zlambda').differential
+                for poly in d:
+                    for word in poly:
+                        if any(isinstance(g, tuple) for g in word):
+                            assert len(word) == 1, \
+                                f"{name}: {b} has a non-standalone basepoint letter in {word}"
 
 
 # ---------------------------------------------------------------------------
@@ -756,10 +775,10 @@ class TestZnLinkAugmentations:
         our_lam = {}
         for i, d in enumerate(dga_lam.differential):
             if isinstance(d, dict):
-                for word, exp in d:
-                    for c, e in enumerate(exp):
-                        if e == -1:
-                            our_lam[i + 1] = c
+                for word in d:
+                    for letter in word:
+                        if isinstance(letter, tuple) and letter[2] == -1:
+                            our_lam[i + 1] = letter[1]
         # Check component mapping induced by sigma is a bijection
         comp_map = {}
         for g, our_c in our_lam.items():
@@ -1139,7 +1158,7 @@ class TestCheckDSquaredZ:
         k = Leg(FIG_EIGHT)
         zlam = k.dga('Zlambda')
         d_bad = copy.deepcopy(zlam.differential)
-        d_bad[6][(1, 3), (0,)] = d_bad[6].pop(((3, 1), (0,)))
+        d_bad[6][(1, 3)] = d_bad[6].pop((3, 1))
         assert zlam.check_d_squared(), "original should satisfy d^2 = 0"
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
         bad_dga._differential = d_bad
@@ -1150,7 +1169,7 @@ class TestCheckDSquaredZ:
         k = Leg(FIG_EIGHT)
         zlam = k.dga('Zlambda')
         d_bad = copy.deepcopy(zlam.differential)
-        d_bad[11][(11, 8, 7), (0,)] = +1
+        d_bad[11][(11, 8, 7)] = +1
         assert zlam.check_d_squared(), "original should satisfy d^2 = 0"
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
         bad_dga._differential = d_bad
@@ -1200,7 +1219,7 @@ class TestDGAAbstractRoundTrip:
         same as the DGA(leg, ...) + _differential override used elsewhere."""
         zlam = Leg(FIG_EIGHT).dga('Zlambda')
         d_bad = copy.deepcopy(zlam.differential)
-        d_bad[11][(11, 8, 7), (0,)] = +1
+        d_bad[11][(11, 8, 7)] = +1
         abstract = DGA.abstract(
             gradings=zlam.gradings, differential=d_bad, ring=GroundRing.ZLAMBDA,
             rot=zlam.rot, num_components=zlam.num_components,
@@ -1256,6 +1275,42 @@ class TestDGASimplify:
             dga = Leg(braid).dga('Zlambda')
             assert dga.simplify().check_d_squared() is True
 
+    def test_check_d_squared_zlambda_atlas_sweep(self):
+        """check_d_squared() is cheap (no augmentation search), so this sweeps
+        the whole atlas rather than a few hand-picked diagrams -- the
+        noncommutative-word migration's primary regression test (Phase 1
+        correctness bar) for simplify()'s interaction with Z[lambda]."""
+        for name, braids in ATLAS.items():
+            for b in braids:
+                assert Leg(b).dga('Zlambda').simplify().check_d_squared(), \
+                    f"simplified d^2 != 0 over Z[λ] for {name}: {b}"
+
+    def test_two_sided_destabilization(self):
+        """Hand-built worked example (bilinearized_lch_plan.md): one component,
+        one basepoint t.  d(x) = t*y*t^-1 + a*b, d(z) = y*a.  The unique pivot
+        is (x, y), with y sandwiched between t and t^-1 -- exercising the
+        genuinely two-sided noncommutative destabilization Y = -t^-1*(a*b)*t,
+        not just bookkeeping.  Survivors a, b, z; d(z) = -t^-1*a*b*t*a."""
+        diff = [
+            {}, {},                                                # d(a), d(b)
+            {},                                                     # d(y)
+            {(('lambda', 0, 1), 3, ('lambda', 0, -1)): 1, (1, 2): 1},  # d(x) = t*y*t^-1 + a*b
+            {(3, 1): 1},                                            # d(z) = y*a
+        ]
+        dga = DGA.abstract(
+            gradings=[0, 0, 0, 1, 1], differential=diff,
+            ring=GroundRing.ZLAMBDA, rot=0, num_components=1,
+            names=['a', 'b', 'y', 'x', 'z'],
+        )
+        assert dga.check_d_squared() is True
+        s = dga.simplify()
+        assert s.names == ['a', 'b', 'z']
+        assert s.gradings == [0, 0, 1]
+        a_idx, b_idx, z_idx = 1, 2, 3
+        expected_z_diff = {(('lambda', 0, -1), a_idx, b_idx, ('lambda', 0, 1), a_idx): -1}
+        assert s.differential[z_idx - 1] == expected_z_diff
+        assert s.check_d_squared() is True
+
     def test_shrinks_when_pivot_exists(self):
         # TREFOIL/LINK_2's specific braid words here happen to have no eligible
         # pivot (already minimal for this greedy search); FIG_EIGHT does, and
@@ -1303,9 +1358,8 @@ class TestDGASimplify:
         (the bare (y,) term and the a*y term), so the 'y not in u' termination
         guard correctly finds no pivot -- simplify() must leave (x, y)
         uncancelled rather than attempt a non-terminating elimination."""
-        zero = (0,)
         diff = [
-            {((2,), zero): 1, ((3, 4), zero): 1, ((3, 2), zero): 1},  # d(x) = y + a*b + a*y
+            {(2,): 1, (3, 4): 1, (3, 2): 1},  # d(x) = y + a*b + a*y
             {},  # d(y) = 0
             {},  # d(a) = 0
             {},  # d(b) = 0
@@ -1329,12 +1383,11 @@ class TestDGASimplify:
         guard then rejects, making simplify() a clean no-op. (x not in u holds
         automatically for geometric DGAs via the action filtration; this only bites
         hand-built abstract inputs.)"""
-        zero = (0,)
         diff_zl = [
-            {((2,), zero): 1, ((3, 1), zero): 1},  # d(x) = y + a*x
+            {(2,): 1, (3, 1): 1},  # d(x) = y + a*x
             {},  # d(y) = 0
             {},  # d(a) = 0
-            {((3, 2), zero): 1},  # d(z) = a*y
+            {(3, 2): 1},  # d(z) = a*y
         ]
         dga = DGA.abstract(
             gradings=[2, 1, 1, 2], differential=diff_zl,
@@ -1370,9 +1423,8 @@ class TestDGASimplify:
 
     def test_simplify_carries_explicit_names(self):
         """A named abstract DGA keeps survivor labels through simplify()."""
-        zero = (0,)
         # d(x) = y (cancels the (x, y) pair); z survives.
-        diff = [{((2,), zero): 1}, {}, {}]
+        diff = [{(2,): 1}, {}, {}]
         dga = DGA.abstract(
             gradings=[2, 1, 1], differential=diff, ring=GroundRing.ZLAMBDA,
             rot=0, num_components=1, names=['x', 'y', 'z'],
@@ -2357,21 +2409,21 @@ def _ref_aug_zn(zn_d, grading_mod, n, num_comp, lv_inner, gr, r):
     ]
 
     conditions = [
-        [(w, exp, coeff) for (w, exp), coeff in zn_d[g1 - 1].items()
-         if all(gi in grade0_set for gi in w)]
+        [(w, coeff) for w, coeff in zn_d[g1 - 1].items()
+         if all(gi in grade0_set for gi in w if isinstance(gi, int))]
         for g1 in grade1_gens
     ]
 
     def eval_cond(poly_terms, augm_dict):
         total = 0
-        for word, exp, coeff in poly_terms:
-            lam_factor = 1
-            for c, e in enumerate(exp):
-                if e:
-                    lam_factor = (lam_factor * pow(augm_dict.get(('lambda', c), 1), e, n)) % n
-            term = (coeff * lam_factor) % n
-            for gen in word:
-                term = (term * augm_dict.get(gen, 0)) % n
+        for word, coeff in poly_terms:
+            term = coeff % n
+            for letter in word:
+                if isinstance(letter, int):
+                    term = (term * augm_dict.get(letter, 0)) % n
+                else:
+                    _, c, k = letter
+                    term = (term * pow(augm_dict[('lambda', c)], k, n)) % n
             total = (total + term) % n
         return total
 
