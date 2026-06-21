@@ -9,7 +9,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (3076 tests) |
+| `test_legendrian.py` | Test suite (3087 tests) |
 | `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
@@ -134,7 +134,7 @@ The optional `maslov` parameter is a list of integers, one per link component (o
 | `all_lin_hom(grading_mod, modulus, as_str, max_search)` | `List[Dict[int,int]]` or `List[str]` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Links over Z/2 require same grading condition. `max_search` forwarded to `DGA.all_lin_hom`. |
 | `rulings(grading_mod)` | `List[List[int]]` | All graded rulings; cached per `grading_mod` |
 | `ruling_invariant(grading_mod=0)` | `Dict[int, int]` | Ruling polynomial; requires `grading_mod \| 2·rot_c` for each component (`grading_mod=0` needs `rot_c=0`; `grading_mod=1,2` always valid) |
-| `ruling_summary(format=False)` | `Dict[int, Dict[int, int]]` or `Dict[int, str]` | Compact summary of all graded ruling polynomials at once. Groups every normal ruling by `N(r) = gcd` of the Maslov degrees of its switched crossings (`N=0` if no switches or all degrees zero). Returns a dict `{N: {z_power: count}}`, the coefficients of the ruling polynomial in z (not a polynomial object); with `format=True`, each bucket is formatted as a string in z instead, like `format_ruling_invariant`. A ruling is Z/n-graded iff `n \| N(r)`, so `ruling_invariant(n)` can be recovered by summing the buckets with `n \| N`. Caches the result; if this cache exists, `ruling_invariant` uses it instead of re-enumerating. |
+| `ruling_summary(format=False)` | `Dict[int, Dict[int, int]]` or `Dict[int, str]` | Summary of all graded ruling polynomials. Groups every normal ruling by `N(r) = gcd` of the Maslov degrees of its switched crossings (`N=0` if no switches or all degrees zero). Returns a dict `{N: {z_power: count}}`, the coefficients of the ruling polynomial; with `format=True`, formats like `format_ruling_invariant` instead. A ruling is Z/n-graded iff `n \| N(r)`, so `ruling_invariant(n)` can be recovered by summing the buckets with `n \| N`. Caches the result and uses cached version is possible. |
 | `format_ruling_invariant(grading_mod=0)` | `str` | `ruling_invariant` as a polynomial string in z |
 
 **Visualization:**
@@ -160,11 +160,13 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 
 | Member | Description |
 |--------|-------------|
-| `differential` | Differential; format depends on ring. Lazy, cached. Supported for links over all rings. For Z2, a list of list-of-monomials. For Z[λ] and Z/n, a list of `{(word, exp): coeff}` dicts, where `exp` is an integer exponent vector of length `num_components`: `exp[c] = +1`/`−1` encodes a basepoint-cusp λ_c/λ_c⁻¹ factor for component c (all-zero for a plain integer term). Z/n integer coefficients are reduced mod n; the λ_c exponents remain symbolic. |
-| `augmentations(grading_mod, lambda_values, algorithm, max_search)` | All augmentations; cached by `(grading_mod, lambda_values, algorithm)`. Links supported over all rings (Z/2 and Z/n require `grading_mod \| 2·rot_c`). For Z/n (n>2): default sends λ→−1 for knots; for links, searches over all units (Z/n)^× per component. Override via `lambda_values={comp: val, …}`. Each returned `Augmentation.data` includes `('lambda', c)` keys for Z/n links. See the search-limit note below for `max_search`. |
+| `differential` | Differential; format depends on ring. Lazy, cached. Supported for links over all rings. For Z/2, a list of list-of-monomials. For Z[λ] and Z/n, a list of `{word: coeff}` dicts, where `word` is a tuple of letters, each either a chord (`int`) or a basepoint power `('lambda', c, k)` meaning `t_c^k` at that position (`c` = 0-indexed component; fully noncommutative — basepoints don't commute with chords or with each other, only adjacent same-component powers merge). Z/n integer coefficients are reduced mod n; the λ_c letters remain symbolic. |
+| `augmentations(grading_mod, lambda_values, algorithm, max_search)` | All augmentations; cached by `(grading_mod, lambda_values, algorithm)`. For Z/n (n>2): default sends λ→−1 for knots; for links, searches over all units (Z/n)^× per component. Override via `lambda_values={comp: val, …}`. Each returned `Augmentation.data` includes `('lambda', c)` keys for Z/n links. See the search-limit note below for `max_search`. |
 | `all_lin_hom(grading_mod, as_str, max_search)` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Cached. `max_search` is forwarded to `augmentations` (see the search-limit note below). |
 | `lin_hom_reps(grading_mod)` | `(poly, representative_augmentation)` pairs, one per distinct polynomial. |
-| `bilin_hom(eps0, eps1, grading_mod=0, as_str=False)` | Bilinearized Poincaré-Chekanov polynomial for the ordered pair `(eps0, eps1)` (Bourgeois–Chantraine). `eps0=eps1` reproduces `eps0.lin_hom`. Both must be `grading_mod`-graded augmentations of this DGA. Per-pair only (no all-pairs sweep); not over Z[λ]. |
+| `lin_hom(aug0, aug1=None, grading_mod=0, as_str=False)` | Poincaré-Chekanov polynomial for `aug0` alone (`aug1` omitted — the diagonal, same value as `aug0.lin_hom`) or, when `aug1` is given, the bilinearized polynomial for the ordered pair (Bourgeois–Chantraine). Both must be `grading_mod`-graded augmentations of this DGA. |
+| `aug_homotopic(aug0, aug1, grading_mod=0)` | `True` iff `aug0`, `aug1` are DGA homotopic (cf. [NRSSZ20, §5.3.2]): a degree `+1` `(aug0,aug1)`-derivation `K` with `aug0 − aug1 = K∘∂`. |
+| `aug_homotopy_classes(grading_mod=0, max_search=...)` | Partition `augmentations(grading_mod)` into DGA-homotopy classes via pairwise `aug_homotopic` tests (union-find).  `max_search` bounds the pair count `k(k−1)/2` for `k` augmentations, raising `AugSearchLimitError` before doing the work if exceeded (see the search-limit note below). |
 | `lin_hom_summary(format=False)` | Compact summary of all m-graded linearized-homology collections at once. Buckets augmentations by maximal grading modulus `M(ε)`; returns `{m: [(poly, rep_aug), …]}`, where each `poly` is a `{degree: dim}` dict — the same data as a Poincaré-Chekanov polynomial, but not formatted as one — keeping only those not derivable by coarsening a finer bucket. With `format=True`, returns `{m: [poly_str, …]}` instead, formatting each `poly` as a string in t (like `format_poincare`) and dropping the representative augmentations. Caches; if present, `all_lin_hom` derives from it instead of re-enumerating augmentations. |
 | `check_d_squared()` | Verify d²=0. Works for Z/2 and Z[λ₁,…,λₗ] including links. |
 | `aug_count(grading_mod=0)` | Normalized augmentation number \|ring\|^(−χ\*\_ρ/2) × \|Aug\_ρ\| (Z/2 and Z/p only). `grading_mod=0`: Z-graded (χ\*\_0 uses the shifted Euler characteristic of [NS06]); `grading_mod=ρ` odd: χ\*\_ρ = Σ\_{k=0}^{ρ−1}(−1)^k a\_k; `grading_mod=ρ` even, ρ>0: raises `NotImplementedError`. |
@@ -183,9 +185,9 @@ A single augmentation ε: (DGA generators) → (ground ring). Obtained via `DGA.
 |--------|-------------|
 | `data` | Raw augmentation data (Z/2: list of generators sent to 1; Z/p: dict generator → value) |
 | `dga` | The parent `DGA` |
-| `lin_hom` | Poincaré-Chekanov polynomial `{grading: dim}`; cached |
+| `lin_hom` | Poincaré-Chekanov polynomial `{grading: dim}` for this single augmentation (the diagonal only — see `DGA.lin_hom(aug0, aug1)` for the bilinearized polynomial of an ordered pair, which isn't symmetric so isn't offered as a method here); cached |
 | `format_poincare()` | `lin_hom` formatted as a polynomial string in t |
-| `cohomology_basis(other=None)` | Basis for linearized cohomology (Z/2 and prime Z/p); not cached (matches `bilin_hom`'s style). `other=None` is the diagonal (single-augmentation) case; passing another augmentation of the same `DGA` gives a basis for the *bilinearized* cohomology of the ordered pair `(self, other)` — its dimensions agree with `dga.bilin_hom(self, other)`, but (unlike those dimensions) the basis itself is order-sensitive. Returns `List[List[List[Tuple[int,int]]]]`: outer list is one entry per grading space (highest grade first), middle list is the basis for that grade, inner list is the basis vector as `(generator, coefficient)` pairs (1-indexed generators, nonzero Z/p coefficients; always `1` over Z/2). |
+| `cohomology_basis(other=None)` | Basis for linearized cohomology (Z/2 and prime Z/p). `other=None` is the diagonal (single-augmentation) case; passing another augmentation of the same `DGA` gives a basis for the bilinearized cohomology of `(self, other)`. Returns `List[List[List[Tuple[int,int]]]]`: outer list is one entry per grading space (highest grade first), middle list is the basis for that grade, inner list is the basis vector as `(generator, coefficient)` pairs. |
 | `double_products(return_dual_basis=False)` | Cup-product table `(table, co_basis)` on linearized cohomology (Z/2 only); see [CEKSW11]. `table[j][k]` is `'.'` (zero) or a list of positions into `co_basis` whose F₂ sum is the product; degree convention `|m₂(α,β)| = |α|+|β|+1`. Pass `return_dual_basis=True` to also get the cochain-cocycle reps used as m₂ inputs. Cached. |
 
 ### `GroundRing`
@@ -431,14 +433,14 @@ d = Leg('mK3_1').dga('Z3')
 augs = d.augmentations()
 e0, e1 = augs[0], augs[1]
 
-print(d.bilin_hom(e0, e0) == e0.lin_hom)  # True -- the diagonal is linearized homology
-print(d.bilin_hom(e0, e0))                # {1: 1, 0: 2}
-print(d.bilin_hom(e0, e1))                # {0: 1}  -- off-diagonal can be smaller,
+print(d.lin_hom(e0) == e0.lin_hom)        # True -- aug1 omitted is the diagonal
+print(d.lin_hom(e0, e0))                  # {1: 1, 0: 2}  -- same, written out explicitly
+print(d.lin_hom(e0, e1))                  # {0: 1}  -- off-diagonal can be smaller,
                                           #            distinguishing the two augmentations
 
 # cohomology_basis(other) gives an actual basis (as (generator, coefficient) pairs),
-# not just the dimensions bilin_hom counts:
-print(e0.cohomology_basis(e1))             # [[], [[(4, 1)]], []] -- matches bilin_hom(e0, e1)'s {0: 1}
+# not just the dimensions lin_hom counts:
+print(e0.cohomology_basis(e1))             # [[], [[(4, 1)]], []] -- matches lin_hom(e0, e1)'s {0: 1}
 ```
 
 ### Multiple Legendrian reps
@@ -480,6 +482,7 @@ This is a conversion and extension of a Mathematica notebook by Paul Melvin, Kir
 - [ENS02] J. B. Etnyre, L. L. Ng, and J. M. Sabloff, "Invariants of Legendrian knots and coherent orientations," *J. Symplectic Geom.* **1** (2002), no. 2, 321–367. [DOI:10.4310/jsg.2001.v1.n2.a5](https://doi.org/10.4310/jsg.2001.v1.n2.a5)
 - [Fu03] D. Fuchs, "Chekanov–Eliashberg invariant of Legendrian knots: existence of augmentations," *J. Geom. Phys.* **47** (2003), no. 1, 43–65.
 - [Ng03] L. Ng, "Computable Legendrian invariants," *Topology* **42** (2003), no. 1, 55–82.
+- [NRSSZ20] L. Ng, D. Rutherford, V. Shende, S. Sivek, and E. Zaslow, "Augmentations are sheaves," *Geom. Topol.* **24** (2020), no. 5, 2149–2286. [DOI:10.2140/gt.2020.24.2149](https://doi.org/10.2140/gt.2020.24.2149)
 - [NS06] L. L. Ng and J. M. Sabloff, "The correspondence between augmentations and rulings for Legendrian knots," *Pacific J. Math.* **224** (2006), no. 1, 141–150. [DOI:10.2140/pjm.2006.224.141](https://doi.org/10.2140/pjm.2006.224.141)
 
 ## License

@@ -527,7 +527,7 @@ class TestCohomologyBasis:
         """Every basis vector returned by cohomology_basis is in ker(linearized differential)."""
         for dga, augm in self._z2_augmentations_through_9():
             gs = dga._gens_spaces
-            ld = dga.lin_diff(augm)
+            ld = dga._bilin_diff_f2(augm, augm)
             for k, space_basis in enumerate(augm.cohomology_basis()):
                 space = gs[k]
                 # No outgoing differential from the last grading space
@@ -552,7 +552,7 @@ class TestCohomologyBasis:
         Equivalently: no basis vector (or their sum) is a boundary."""
         for dga, augm in self._z2_augmentations_through_9():
             gs = dga._gens_spaces
-            ld = dga.lin_diff(augm)
+            ld = dga._bilin_diff_f2(augm, augm)
             for k, space_basis in enumerate(augm.cohomology_basis()):
                 if not space_basis:
                     continue
@@ -587,7 +587,7 @@ class TestCohomologyBasis:
 class TestBilinCohomologyBasis:
     """cohomology_basis(other=None) over prime Z/p, and the off-diagonal
     (bilinearized) case for both Z/2 and Z/p -- cross-checked directly against
-    DGA.bilin_hom's independently-computed (rank/nullity, not basis) dimensions."""
+    DGA.lin_hom's independently-computed (rank/nullity, not basis) dimensions."""
 
     def test_diagonal_zp_matches_lin_hom(self):
         for ring in ('Z3', 'Z5'):
@@ -603,32 +603,32 @@ class TestBilinCohomologyBasis:
                             f"{len(space_basis)} vectors, lin_hom says {lh.get(grade, 0)}"
                         )
 
-    def test_bilin_lengths_match_bilin_hom_z2(self):
+    def test_bilin_lengths_match_lin_hom_z2(self):
         for braid in (TREFOIL, FIG_EIGHT):
             dga = Leg(braid).dga('Z2')
             max_g = max(dga.gradings)
             augs = dga.augmentations()
             for e0, e1 in product(augs, augs):
-                bh = dga.bilin_hom(e0, e1)
+                bh = dga.lin_hom(e0, e1)
                 for k, space_basis in enumerate(e0.cohomology_basis(e1)):
                     grade = max_g - k
                     assert len(space_basis) == bh.get(grade, 0), (
                         f"{braid}/Z2 grade {grade}: cohomology_basis(other) has "
-                        f"{len(space_basis)} vectors, bilin_hom says {bh.get(grade, 0)}"
+                        f"{len(space_basis)} vectors, lin_hom says {bh.get(grade, 0)}"
                     )
 
-    def test_bilin_lengths_match_bilin_hom_zp(self):
+    def test_bilin_lengths_match_lin_hom_zp(self):
         for ring in ('Z3', 'Z5'):
             dga = Leg(M52_A).dga(ring)
             max_g = max(dga.gradings)
             augs = dga.augmentations()
             for e0, e1 in product(augs, augs):
-                bh = dga.bilin_hom(e0, e1)
+                bh = dga.lin_hom(e0, e1)
                 for k, space_basis in enumerate(e0.cohomology_basis(e1)):
                     grade = max_g - k
                     assert len(space_basis) == bh.get(grade, 0), (
                         f"M52_A/{ring} grade {grade}: cohomology_basis(other) has "
-                        f"{len(space_basis)} vectors, bilin_hom says {bh.get(grade, 0)}"
+                        f"{len(space_basis)} vectors, lin_hom says {bh.get(grade, 0)}"
                     )
 
     def test_other_must_be_same_dga(self):
@@ -666,7 +666,7 @@ class TestBilinCohomologyBasis:
 
 
 # ---------------------------------------------------------------------------
-# Section 4c: Bilinearized LCH (DGA.bilin_hom, Phase 2 of bilinearized_lch_plan)
+# Section 4c: Bilinearized LCH (DGA.lin_hom, Phase 2 of bilinearized_lch_plan)
 # ---------------------------------------------------------------------------
 
 def _chi(poly):
@@ -674,14 +674,14 @@ def _chi(poly):
     return sum(((-1) ** k) * v for k, v in poly.items())
 
 
-def _ref_bilin_diff_full(dga, eps0, eps1, p):
+def _ref_bilin_diff_full(dga, aug0, aug1, p):
     """Reference (independent of _bilin_diff_mat_zp) full n x n bilinearized
     differential matrix over Z/p, built directly from dga.differential: for
-    the distinguished chord at position pos in a word, eps0 evaluates every
-    letter to its left and eps1 every letter to its right."""
+    the distinguished chord at position pos in a word, aug0 evaluates every
+    letter to its left and aug1 every letter to its right."""
     n = len(dga.gradings)
     d = dga.differential
-    e0, e1 = eps0.data, eps1.data
+    e0, e1 = aug0.data, aug1.data
 
     def ev(letter, aug):
         if isinstance(letter, int):
@@ -734,11 +734,11 @@ def _rank_mod_p(rows, p):
     return rank
 
 
-def _ref_bilin_poincare(dga, eps0, eps1, p):
-    """Poincaré-Chekanov polynomial of d_{eps0,eps1} at grading_mod=0, computed
+def _ref_bilin_poincare(dga, aug0, aug1, p):
+    """Poincaré-Chekanov polynomial of d_{aug0,aug1} at grading_mod=0, computed
     independently from the reference full matrix and an independent Z/p rank --
-    the thing bilin_hom(eps0, eps1) is checked against off-diagonal."""
-    mat = _ref_bilin_diff_full(dga, eps0, eps1, p)
+    the thing lin_hom(aug0, aug1) is checked against off-diagonal."""
+    mat = _ref_bilin_diff_full(dga, aug0, aug1, p)
     by_grade = {}
     for i, g in enumerate(dga.gradings):
         by_grade.setdefault(g, []).append(i)
@@ -758,35 +758,35 @@ def _ref_bilin_poincare(dga, eps0, eps1, p):
     return poly
 
 
-def _assert_bilin_duality_knot(dga, eps0, eps1):
+def _assert_bilin_duality_knot(dga, aug0, aug1):
     """One ordered-pair instance of Theorem 1.5 of Bourgeois-Chantraine
     (tempBourgeoisChantraine/Bilinearisation_final.tex), specialized to a
     Legendrian KNOT: Lambda = S^1, so n=1 and H_*(Lambda) has rank 1 at
     degrees 0 and 1 only (zero elsewhere). The long exact sequence
 
-      ... -> H_{k+1}(Lambda) -> LCH^{-k}_{eps1,eps0} -> LCH_k^{eps0,eps1} -> H_k(Lambda) -> ...
+      ... -> H_{k+1}(Lambda) -> LCH^{-k}_{aug1,aug0} -> LCH_k^{aug0,aug1} -> H_k(Lambda) -> ...
 
-    collapses to dim LCH^{-k}_{eps1,eps0} = dim LCH_k^{eps0,eps1} away from the
+    collapses to dim LCH^{-k}_{aug1,aug0} = dim LCH_k^{aug0,aug1} away from the
     support of H_*(Lambda) (|k| >= 2), using dim LCH^j = dim LCH_j in the
     matching degree j (cohomology of the chain-dual complex has the same
     dimension as homology, degree for degree). At k=1, H_2(Lambda)=0 forces
-    the connecting map into LCH_1^{eps0,eps1} to be injective, giving the
-    one-sided bound 0 <= bilin_hom(eps0,eps1)[1] - bilin_hom(eps1,eps0)[-1] <= 1
+    the connecting map into LCH_1^{aug0,aug1} to be injective, giving the
+    one-sided bound 0 <= lin_hom(aug0,aug1)[1] - lin_hom(aug1,aug0)[-1] <= 1
     (the cokernel is a subspace of H_1(Lambda), dimension 1). k=-1 is the same
     bound applied to the swapped pair, so iterating over all ordered pairs
     covers it for free -- it is *not* checked separately here. At k=0 both
     H_0(Lambda) and H_1(Lambda) are rank 1, giving only the weaker two-sided
-    bound |bilin_hom(eps0,eps1)[0] - bilin_hom(eps1,eps0)[0]| <= 1.
+    bound |lin_hom(aug0,aug1)[0] - lin_hom(aug1,aug0)[0]| <= 1.
     """
-    bh01 = dga.bilin_hom(eps0, eps1)
-    bh10 = dga.bilin_hom(eps1, eps0)
+    bh01 = dga.lin_hom(aug0, aug1)
+    bh10 = dga.lin_hom(aug1, aug0)
     degrees = set(bh01) | set(bh10) | {-d for d in bh01} | {-d for d in bh10}
     for k in degrees:
         v01 = bh01.get(k, 0)
         if abs(k) >= 2:
             v10 = bh10.get(-k, 0)
             assert v01 == v10, \
-                f"degree {k}: bilin_hom(e0,e1)[{k}]={v01} != bilin_hom(e1,e0)[{-k}]={v10}"
+                f"degree {k}: lin_hom(e0,e1)[{k}]={v01} != lin_hom(e1,e0)[{-k}]={v10}"
         elif k == 1:
             diff = v01 - bh10.get(-1, 0)
             assert 0 <= diff <= 1, f"degree 1: diff={diff} not in [0, 1]"
@@ -811,7 +811,7 @@ class TestBilinHom:
 
     def test_d_squared_zero_link_differing_lambda(self):
         """d^2 = 0 for the Hopf link over Z/3, restricted to ordered pairs
-        with eps0(lambda) != eps1(lambda) -- the case the old abelianized
+        with aug0(lambda) != aug1(lambda) -- the case the old abelianized
         format could not even pose (no agree-on-lambda requirement now)."""
         dga = Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3')
         augs = dga.augmentations()
@@ -832,7 +832,7 @@ class TestBilinHom:
         The matrix comparison is the orientation (swap) check: the bilinearized
         *homology* of these knots is swap-symmetric (the Sabloff/BC duality
         LCH_k^{e0,e1} = LCH^{-k}_{e1,e0}), so only the differential matrix
-        distinguishes (e0,e1) from (e1,e0). A bug swapping eps0/eps1 in
+        distinguishes (e0,e1) from (e1,e0). A bug swapping aug0/aug1 in
         _bilin_diff_mat_zp would pass the d^2=0, diagonal, and Euler-characteristic
         tests, but fails here. We assert at least one pair is in fact
         orientation-sensitive so the swap check is not vacuous."""
@@ -847,11 +847,31 @@ class TestBilinHom:
                 ref_mat = _ref_bilin_diff_full(dga, e0, e1, 3)
                 assert prod_mat == ref_mat, \
                     f"{braid}: _bilin_diff_mat_zp != reference for an ordered pair"
-                assert dga.bilin_hom(e0, e1) == _ref_bilin_poincare(dga, e0, e1, 3)
+                assert dga.lin_hom(e0, e1) == _ref_bilin_poincare(dga, e0, e1, 3)
                 if ref_mat != _ref_bilin_diff_full(dga, e1, e0, 3):
                     saw_orientation = True
             assert saw_orientation, \
                 f"{braid}: no orientation-sensitive pair -- the swap check is vacuous"
+
+    def test_dim_homology_matches_lin_hom(self):
+        """dim_homology(place, aug0, aug1) at place k should match lin_hom(aug0, aug1)
+        at grading max(gradings) - k + 1 -- the place<->grading correspondence used
+        internally by _lin_hom_as_dict for grading_mod=0. Covers both the diagonal
+        (aug1 defaulted) and bilinear cases, over Z/2 and Z/3."""
+        for ring in ('Z2', 'Z3'):
+            for braid in (TREFOIL, FIG_EIGHT):
+                dga = Leg(braid).dga(ring)
+                augs = dga.augmentations()
+                max_g = max(dga.gradings)
+                num_places = len(dga._gens_spaces)
+                for e0, e1 in product(augs[:3], augs[:3]):
+                    poly = dga.lin_hom(e0, e1)
+                    for k in range(1, num_places + 1):
+                        assert dga.dim_homology(k, e0, e1) == poly.get(max_g - k + 1, 0)
+                for e0 in augs[:3]:
+                    poly_diag = dga.lin_hom(e0)
+                    for k in range(1, num_places + 1):
+                        assert dga.dim_homology(k, e0) == poly_diag.get(max_g - k + 1, 0)
 
     def test_bc_trefoil_table(self):
         """Bourgeois-Chantraine, Bilinearised LCH, Section 9 (Examples), the
@@ -876,10 +896,10 @@ class TestBilinHom:
         assert len(augs) == 5
         for e0, e1 in product(augs, augs):
             expected = {1: 1, 0: 2} if e0 is e1 else {0: 1}
-            assert dga.bilin_hom(e0, e1) == expected
+            assert dga.lin_hom(e0, e1) == expected
         # Pairwise non-homotopic: every off-diagonal polynomial differs from the
         # diagonal one (the bilinearised invariant separates all 5 augmentations).
-        diags = {frozenset(dga.bilin_hom(e, e).items()) for e in augs}
+        diags = {frozenset(dga.lin_hom(e, e).items()) for e in augs}
         assert diags == {frozenset({1: 1, 0: 2}.items())}
 
     def test_bc_chekanov_eliashberg_table(self):
@@ -904,24 +924,24 @@ class TestBilinHom:
         assert len(augs) == 3
         for e0, e1 in product(augs, augs):
             expected = {1: 1, 0: 2} if e0 is e1 else {0: 1}
-            assert dga.bilin_hom(e0, e1) == expected
+            assert dga.lin_hom(e0, e1) == expected
 
     def test_diagonal_agreement(self):
-        """bilin_hom(eps, eps, gm) == eps.lin_hom, and is a member of all_lin_hom."""
+        """lin_hom(eps, eps, gm) == eps.lin_hom, and is a member of all_lin_hom."""
         for braid, ring in ((TREFOIL, 'Z3'), (FIG_EIGHT, 'Z3'), (M52_A, 'Z3')):
             dga = Leg(braid).dga(ring)
             members = {frozenset(p.items()) for p in dga.all_lin_hom()}
             for eps in dga.augmentations():
-                assert dga.bilin_hom(eps, eps) == eps.lin_hom
+                assert dga.lin_hom(eps, eps) == eps.lin_hom
                 assert frozenset(eps.lin_hom.items()) in members
 
     def test_diagonal_agreement_z2(self):
         dga = Leg('mK8_21').dga('Z2')
         for eps in dga.augmentations():
-            assert dga.bilin_hom(eps, eps) == eps.lin_hom
+            assert dga.lin_hom(eps, eps) == eps.lin_hom
 
     def test_pair_independent_euler_characteristic(self):
-        """chi(bilin_hom(eps0, eps1, 0)) equals chi(eps.lin_hom) for every
+        """chi(lin_hom(aug0, aug1, 0)) equals chi(eps.lin_hom) for every
         ordered pair -- cheap, strong invariance check."""
         for braid, ring in ((TREFOIL, 'Z3'), (FIG_EIGHT, 'Z3')):
             dga = Leg(braid).dga(ring)
@@ -930,7 +950,7 @@ class TestBilinHom:
             assert len(single_chis) == 1
             expected = next(iter(single_chis))
             for e0, e1 in product(augs, augs):
-                assert _chi(dga.bilin_hom(e0, e1)) == expected
+                assert _chi(dga.lin_hom(e0, e1)) == expected
 
     def test_domain_checks(self):
         dga = Leg(TREFOIL).dga('Z3')
@@ -938,18 +958,18 @@ class TestBilinHom:
         eps = dga.augmentations()[0]
         eps_other = other.augmentations()[0]
         with pytest.raises(ValueError, match='augmentations of this DGA'):
-            dga.bilin_hom(eps, eps_other)
+            dga.lin_hom(eps, eps_other)
         eps_gm2 = dga.augmentations(grading_mod=2)[0]
         with pytest.raises(ValueError, match='grading_mod'):
-            dga.bilin_hom(eps, eps_gm2)
+            dga.lin_hom(eps, eps_gm2)
         zlam = Leg(TREFOIL).dga('Zlambda')
         with pytest.raises(NotImplementedError):
-            zlam.bilin_hom(eps, eps)
+            zlam.lin_hom(eps, eps)
 
     def test_as_str(self):
         dga = Leg(TREFOIL).dga('Z3')
         eps = dga.augmentations()[0]
-        result = dga.bilin_hom(eps, eps, as_str=True)
+        result = dga.lin_hom(eps, eps, as_str=True)
         assert isinstance(result, str)
         assert result == eps.format_poincare()
 
@@ -987,6 +1007,146 @@ class TestBilinHom:
         for _ in range(200):
             e0, e1 = rng.choice(augs), rng.choice(augs)
             _assert_bilin_duality_knot(dga, e0, e1)
+
+
+# ---------------------------------------------------------------------------
+# Section 4d: DGA homotopy (DGA.aug_homotopic / aug_homotopy_classes, cf.
+# notes/augmentation_homotopy_plan.md and [NRSSZ, Augmentations are Sheaves,
+# Section 5.3.2 "DGA homotopy"])
+# ---------------------------------------------------------------------------
+
+class TestAugHomotopy:
+
+    def test_bc_trefoil_homotopy_classes(self):
+        """Bourgeois-Chantraine, Bilinearised LCH, Section 9 (same DGA as
+        test_bc_trefoil_table): no degree -1 generators, so DGA homotopy
+        collapses to literal equality on G_0 -- 5 distinct augmentations,
+        5 singleton classes."""
+        b1, b2, b3 = 1, 2, 3
+        diff = [
+            [], [], [],
+            [[], [b1], [b3], [b1, b2, b3]],
+            [[], [b1], [b3], [b3, b2, b1]],
+        ]
+        dga = DGA.abstract(gradings=[0, 0, 0, 1, 1], differential=diff,
+                           ring=GroundRing.Z2, rot=0, num_components=1)
+        classes = dga.aug_homotopy_classes()
+        assert sorted(len(c) for c in classes) == [1, 1, 1, 1, 1]
+        augs = dga.augmentations()
+        for e0, e1 in product(augs, augs):
+            assert dga.aug_homotopic(e0, e1) == (e0 is e1)
+
+    def test_bc_chekanov_eliashberg_homotopy_classes(self):
+        """Same DGA as test_bc_chekanov_eliashberg_table: 3 augmentations,
+        3 singleton classes."""
+        b5, b6, b7, b8, b9 = 1, 2, 3, 4, 5
+        diff = [
+            [], [], [], [], [],
+            [[], [b7], [b7, b6, b5], [b5], [b9, b8, b5]],
+            [[], [b9], [b5, b6, b9]],
+            [[], [b8, b7]],
+            [[], [b8, b9]],
+        ]
+        dga = DGA.abstract(gradings=[0, 0, 0, 0, 0, 1, 1, 1, 1], differential=diff,
+                           ring=GroundRing.Z2, rot=0, num_components=1)
+        classes = dga.aug_homotopy_classes()
+        assert sorted(len(c) for c in classes) == [1, 1, 1]
+
+    def test_negative_control_zp(self):
+        """Hand-built: a1=1,a2=2 (deg 0), c=3 (deg -1); d(a1)=d(a2)=c. The
+        homotopy system A*K=b (over Z/3) has A=[[1,1]] (row=c, cols=a1,a2),
+        so it's consistent iff b1==b2. This is the dedicated check for the
+        matrix-orientation bug the plan flags: get the row/column transpose
+        backwards and this would silently invert one of these two answers."""
+        diff = [{(3,): 1}, {(3,): 1}, {}]
+        dga = DGA.abstract(gradings=[0, 0, -1], differential=diff,
+                           ring=GroundRing.Zn(3), rot=0, num_components=1)
+        e0 = Augmentation({1: 0, 2: 0, ('lambda', 0): 2}, dga, grading_mod=0)
+        e1_consistent = Augmentation({1: 1, 2: 1, ('lambda', 0): 2}, dga, grading_mod=0)
+        e1_inconsistent = Augmentation({1: 1, 2: 0, ('lambda', 0): 2}, dga, grading_mod=0)
+        assert dga.aug_homotopic(e0, e1_consistent) is True
+        assert dga.aug_homotopic(e0, e1_inconsistent) is False
+        assert dga.aug_homotopic(e1_consistent, e0) is True
+        assert dga.aug_homotopic(e1_inconsistent, e0) is False
+
+    def test_negative_control_z2(self):
+        """Same shape as test_negative_control_zp, over Z/2 (the
+        _bilin_diff_f2-based code path, not _homotopy_mat_zp)."""
+        diff = [[[3]], [[3]], []]
+        dga = DGA.abstract(gradings=[0, 0, -1], differential=diff,
+                           ring=GroundRing.Z2, rot=0, num_components=1)
+        e0 = Augmentation([], dga, grading_mod=0)
+        e1_consistent = Augmentation([1, 2], dga, grading_mod=0)
+        e1_inconsistent = Augmentation([1], dga, grading_mod=0)
+        assert dga.aug_homotopic(e0, e1_consistent) is True
+        assert dga.aug_homotopic(e0, e1_inconsistent) is False
+
+    def test_equivalence_relation(self):
+        """Reflexive, symmetric, transitive on mK3_1 over Z/3 (gm 0, k=30)."""
+        dga = Leg('mK3_1').dga('Z3')
+        augs = dga.augmentations(grading_mod=0)
+        n = len(augs)
+        rel = [[dga.aug_homotopic(augs[i], augs[j]) for j in range(n)] for i in range(n)]
+        assert all(rel[i][i] for i in range(n))
+        assert all(rel[i][j] == rel[j][i] for i in range(n) for j in range(n))
+        assert all(not (rel[i][j] and rel[j][k]) or rel[i][k]
+                   for i in range(n) for j in range(n) for k in range(n))
+
+    def test_regression_counts_mk3_1(self):
+        """mK3_1 over Z/3: pin the class counts found during implementation."""
+        dga = Leg('mK3_1').dga('Z3')
+        assert len(dga.aug_homotopy_classes(grading_mod=0)) == 10
+        assert len(dga.augmentations(grading_mod=0)) == 30
+        assert len(dga.aug_homotopy_classes(grading_mod=1)) == 30
+        assert len(dga.augmentations(grading_mod=1)) == 810
+
+    def test_consistency_with_lin_hom(self):
+        """Homotopic aug0,aug1 must have identical bilinearised rows/columns
+        against every other augmentation (BC's own Thm `equivaugisom`'s
+        structure, checked against this implementation's aug_homotopic)."""
+        dga = Leg('mK3_1').dga('Z3')
+        augs = dga.augmentations(grading_mod=0)
+        sample = augs[:8]
+        for e0, e1 in product(sample, sample):
+            if dga.aug_homotopic(e0, e1):
+                for e in sample:
+                    assert dga.lin_hom(e0, e) == dga.lin_hom(e1, e)
+                    assert dga.lin_hom(e, e0) == dga.lin_hom(e, e1)
+
+    def test_simplify_class_count_invariance(self):
+        """The multiset of class *sizes* is NOT simplify-invariant (raw
+        augmentation counts scale by a ring-size factor when a destabilized
+        G_{-1} generator disappears, exactly why aug_count needs Ng-Sabloff
+        normalization rather than a raw count) -- but the *class count* is."""
+        for ring in ('Z2', 'Z3'):
+            dga = Leg('mK3_1').dga(ring)
+            s = dga.simplify()
+            assert len(dga.aug_homotopy_classes()) == len(s.aug_homotopy_classes())
+
+    def test_domain_checks(self):
+        dga = Leg(TREFOIL).dga('Z3')
+        other = Leg(FIG_EIGHT).dga('Z3')
+        eps = dga.augmentations()[0]
+        eps_other = other.augmentations()[0]
+        with pytest.raises(ValueError, match='augmentations of this DGA'):
+            dga.aug_homotopic(eps, eps_other)
+        eps_gm2 = dga.augmentations(grading_mod=2)[0]
+        with pytest.raises(ValueError, match='grading_mod'):
+            dga.aug_homotopic(eps, eps_gm2)
+        zlam = Leg(TREFOIL).dga('Zlambda')
+        with pytest.raises(NotImplementedError):
+            zlam.aug_homotopic(eps, eps)
+        composite_dga = DGA(Leg(TREFOIL), GroundRing.Zn(4))
+        composite_aug = Augmentation({1: 1}, composite_dga)
+        with pytest.raises(NotImplementedError):
+            composite_dga.aug_homotopic(composite_aug, composite_aug)
+
+    def test_max_search_guard(self):
+        dga = Leg('mK3_1').dga('Z3')
+        with pytest.raises(AugSearchLimitError):
+            dga.aug_homotopy_classes(grading_mod=0, max_search=10)  # 30 augs -> 435 pairs > 10
+        # max_search=None disables the check even though the same pair count exceeds 10.
+        assert len(dga.aug_homotopy_classes(grading_mod=0, max_search=None)) == 10
 
 
 # ---------------------------------------------------------------------------
@@ -1324,7 +1484,7 @@ class TestCupProduct:
         """
         for label, braid in [('trefoil', TREFOIL), ('mK9_47', ATLAS['mK9_47'][0])]:
             augm = Leg(braid).augmentations()[0]
-            ld = augm.dga.lin_diff(augm)
+            ld = augm.dga._bilin_diff_f2(augm, augm)
             _, _, dual_co_basis = augm.double_products(return_dual_basis=True)
 
             def apply_d1T(gen_support):
