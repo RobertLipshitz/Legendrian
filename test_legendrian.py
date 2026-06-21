@@ -8,6 +8,7 @@ Single:    pytest test_legendrian.py::TestClassicalInvariants::test_trefoil_tb
 """
 
 import copy
+import random
 import re
 from collections import Counter
 from itertools import combinations, permutations, product
@@ -17,6 +18,7 @@ import pytest
 
 from legendrian import (
     Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS, _rank_f2,
+    _bilin_diff_mat_zp,
     AugSearchLimitError, DEFAULT_AUG_SEARCH_LIMIT,
     whitehead_double, twisted_2cable, two_copy, two_copy_shifted, split_augmentation,
 )
@@ -575,6 +577,330 @@ class TestCohomologyBasis:
                 assert rank_combined == rank_im + len(cohom_rows), (
                     f"grade-space {k}: cohomology_basis vectors not independent of image"
                 )
+
+
+# ---------------------------------------------------------------------------
+# Section 4c: Bilinearized LCH (DGA.bilin_hom, Phase 2 of bilinearized_lch_plan)
+# ---------------------------------------------------------------------------
+
+def _chi(poly):
+    """Euler characteristic of a Poincare-Chekanov polynomial {degree: dim}."""
+    return sum(((-1) ** k) * v for k, v in poly.items())
+
+
+def _ref_bilin_diff_full(dga, eps0, eps1, p):
+    """Reference (independent of _bilin_diff_mat_zp) full n x n bilinearized
+    differential matrix over Z/p, built directly from dga.differential: for
+    the distinguished chord at position pos in a word, eps0 evaluates every
+    letter to its left and eps1 every letter to its right."""
+    n = len(dga.gradings)
+    d = dga.differential
+    e0, e1 = eps0.data, eps1.data
+
+    def ev(letter, aug):
+        if isinstance(letter, int):
+            return aug.get(letter, 0)
+        _, c, k = letter
+        return pow(aug[('lambda', c)], k, p)
+
+    mat = [[0] * n for _ in range(n)]
+    for col in range(n):
+        for word, coeff in d[col].items():
+            for pos, a in enumerate(word):
+                if not isinstance(a, int):
+                    continue
+                prod = coeff % p
+                for li, letter in enumerate(word):
+                    if li < pos:
+                        prod = (prod * ev(letter, e0)) % p
+                    elif li > pos:
+                        prod = (prod * ev(letter, e1)) % p
+                mat[a - 1][col] = (mat[a - 1][col] + prod) % p
+    return mat
+
+
+def _mat_mul_mod(a, b, p):
+    n, k, m = len(a), len(b), (len(b[0]) if b else 0)
+    return [[sum(a[i][t] * b[t][j] for t in range(k)) % p for j in range(m)] for i in range(n)]
+
+
+def _rank_mod_p(rows, p):
+    """Rank over Z/p by Gaussian elimination -- independent of legendrian's _rank_zn,
+    so it can cross-check the production homology computation."""
+    rows = [r[:] for r in rows]
+    r = rank = 0
+    ncols = len(rows[0]) if rows else 0
+    for c in range(ncols):
+        piv = next((i for i in range(r, len(rows)) if rows[i][c] % p), None)
+        if piv is None:
+            continue
+        rows[r], rows[piv] = rows[piv], rows[r]
+        inv = pow(rows[r][c], -1, p)
+        rows[r] = [(x * inv) % p for x in rows[r]]
+        for i in range(len(rows)):
+            if i != r and rows[i][c] % p:
+                f = rows[i][c]
+                rows[i] = [(a - f * b) % p for a, b in zip(rows[i], rows[r])]
+        r += 1
+        rank += 1
+        if r == len(rows):
+            break
+    return rank
+
+
+def _ref_bilin_poincare(dga, eps0, eps1, p):
+    """Poincaré-Chekanov polynomial of d_{eps0,eps1} at grading_mod=0, computed
+    independently from the reference full matrix and an independent Z/p rank --
+    the thing bilin_hom(eps0, eps1) is checked against off-diagonal."""
+    mat = _ref_bilin_diff_full(dga, eps0, eps1, p)
+    by_grade = {}
+    for i, g in enumerate(dga.gradings):
+        by_grade.setdefault(g, []).append(i)
+
+    def rank_block(row_gens, col_gens):
+        if not row_gens or not col_gens:
+            return 0
+        return _rank_mod_p([[mat[r][c] for c in col_gens] for r in row_gens], p)
+
+    poly = {}
+    for g, gens in by_grade.items():
+        dim = (len(gens)
+               - rank_block(by_grade.get(g - 1, []), gens)   # rank of d: C_g -> C_{g-1}
+               - rank_block(gens, by_grade.get(g + 1, [])))   # rank of d: C_{g+1} -> C_g
+        if dim:
+            poly[g] = dim
+    return poly
+
+
+def _assert_bilin_duality_knot(dga, eps0, eps1):
+    """One ordered-pair instance of Theorem 1.5 of Bourgeois-Chantraine
+    (tempBourgeoisChantraine/Bilinearisation_final.tex), specialized to a
+    Legendrian KNOT: Lambda = S^1, so n=1 and H_*(Lambda) has rank 1 at
+    degrees 0 and 1 only (zero elsewhere). The long exact sequence
+
+      ... -> H_{k+1}(Lambda) -> LCH^{-k}_{eps1,eps0} -> LCH_k^{eps0,eps1} -> H_k(Lambda) -> ...
+
+    collapses to dim LCH^{-k}_{eps1,eps0} = dim LCH_k^{eps0,eps1} away from the
+    support of H_*(Lambda) (|k| >= 2), using dim LCH^j = dim LCH_j in the
+    matching degree j (cohomology of the chain-dual complex has the same
+    dimension as homology, degree for degree). At k=1, H_2(Lambda)=0 forces
+    the connecting map into LCH_1^{eps0,eps1} to be injective, giving the
+    one-sided bound 0 <= bilin_hom(eps0,eps1)[1] - bilin_hom(eps1,eps0)[-1] <= 1
+    (the cokernel is a subspace of H_1(Lambda), dimension 1). k=-1 is the same
+    bound applied to the swapped pair, so iterating over all ordered pairs
+    covers it for free -- it is *not* checked separately here. At k=0 both
+    H_0(Lambda) and H_1(Lambda) are rank 1, giving only the weaker two-sided
+    bound |bilin_hom(eps0,eps1)[0] - bilin_hom(eps1,eps0)[0]| <= 1.
+    """
+    bh01 = dga.bilin_hom(eps0, eps1)
+    bh10 = dga.bilin_hom(eps1, eps0)
+    degrees = set(bh01) | set(bh10) | {-d for d in bh01} | {-d for d in bh10}
+    for k in degrees:
+        v01 = bh01.get(k, 0)
+        if abs(k) >= 2:
+            v10 = bh10.get(-k, 0)
+            assert v01 == v10, \
+                f"degree {k}: bilin_hom(e0,e1)[{k}]={v01} != bilin_hom(e1,e0)[{-k}]={v10}"
+        elif k == 1:
+            diff = v01 - bh10.get(-1, 0)
+            assert 0 <= diff <= 1, f"degree 1: diff={diff} not in [0, 1]"
+        elif k == 0:
+            diff = v01 - bh10.get(0, 0)
+            assert abs(diff) <= 1, f"degree 0: |diff|={abs(diff)} > 1"
+
+
+class TestBilinHom:
+
+    def test_d_squared_zero_knots(self):
+        """d^2 = 0 of the full bilinearized differential over Z/3, for several
+        ordered pairs of augmentations on TREFOIL and FIG_EIGHT."""
+        for braid in (TREFOIL, FIG_EIGHT):
+            dga = Leg(braid).dga('Z3')
+            augs = dga.augmentations()
+            for e0, e1 in product(augs[:4], augs[:4]):
+                mat = _ref_bilin_diff_full(dga, e0, e1, 3)
+                mat2 = _mat_mul_mod(mat, mat, 3)
+                assert all(x == 0 for row in mat2 for x in row), \
+                    f"{braid}: d^2 != 0 for a bilinearized pair"
+
+    def test_d_squared_zero_link_differing_lambda(self):
+        """d^2 = 0 for the Hopf link over Z/3, restricted to ordered pairs
+        with eps0(lambda) != eps1(lambda) -- the case the old abelianized
+        format could not even pose (no agree-on-lambda requirement now)."""
+        dga = Leg(HOPF, maslov=HOPF_MASLOV).dga('Z3')
+        augs = dga.augmentations()
+        pairs = [(e0, e1) for e0, e1 in product(augs, augs)
+                 if e0.data[('lambda', 0)] != e1.data[('lambda', 0)]
+                 or e0.data[('lambda', 1)] != e1.data[('lambda', 1)]]
+        assert pairs, "expected at least one differing-lambda pair"
+        for e0, e1 in pairs:
+            mat = _ref_bilin_diff_full(dga, e0, e1, 3)
+            mat2 = _mat_mul_mod(mat, mat, 3)
+            assert all(x == 0 for row in mat2 for x in row)
+
+    def test_offdiagonal_matches_independent_reference(self):
+        """Validate the production path off-diagonal against the independent
+        reference _ref_bilin_diff_full -- both the differential matrix and the
+        homology -- for every ordered pair over Z/3.
+
+        The matrix comparison is the orientation (swap) check: the bilinearized
+        *homology* of these knots is swap-symmetric (the Sabloff/BC duality
+        LCH_k^{e0,e1} = LCH^{-k}_{e1,e0}), so only the differential matrix
+        distinguishes (e0,e1) from (e1,e0). A bug swapping eps0/eps1 in
+        _bilin_diff_mat_zp would pass the d^2=0, diagonal, and Euler-characteristic
+        tests, but fails here. We assert at least one pair is in fact
+        orientation-sensitive so the swap check is not vacuous."""
+        for braid in (TREFOIL, FIG_EIGHT):
+            dga = Leg(braid).dga('Z3')
+            augs = dga.augmentations()
+            allg = list(range(1, len(dga.gradings) + 1))
+            saw_orientation = False
+            for e0, e1 in product(augs, augs):
+                prod_mat = _bilin_diff_mat_zp(allg, allg, dga.differential,
+                                              e0.data, e1.data, 3)
+                ref_mat = _ref_bilin_diff_full(dga, e0, e1, 3)
+                assert prod_mat == ref_mat, \
+                    f"{braid}: _bilin_diff_mat_zp != reference for an ordered pair"
+                assert dga.bilin_hom(e0, e1) == _ref_bilin_poincare(dga, e0, e1, 3)
+                if ref_mat != _ref_bilin_diff_full(dga, e1, e0, 3):
+                    saw_orientation = True
+            assert saw_orientation, \
+                f"{braid}: no orientation-sensitive pair -- the swap check is vacuous"
+
+    def test_bc_trefoil_table(self):
+        """Bourgeois-Chantraine, Bilinearised LCH, Section 9 (Examples), the
+        maximal-tb right-handed trefoil over Z/2.  Their DGA (5 generators):
+            d(a1) = 1 + b1 + b3 + b1 b2 b3
+            d(a2) = 1 + b1 + b3 + b3 b2 b1
+        has 5 augmentations, and the published bilinearised table is
+            LCH^{eps_i,eps_i} = Z2[1] + Z2^2[0]   (diagonal, total dim 3),
+            LCH^{eps_i,eps_j} = Z2[0]   for i != j (total dim 1),
+        whence all 5 augmentations are pairwise non-homotopic.  We reproduce the
+        full table; note b1*b2*b3 vs b3*b2*b1 is exactly the noncommutativity the
+        word format preserves (the two differ as words)."""
+        b1, b2, b3 = 1, 2, 3
+        diff = [
+            [], [], [],                              # d(b1), d(b2), d(b3) = 0
+            [[], [b1], [b3], [b1, b2, b3]],          # d(a1)
+            [[], [b1], [b3], [b3, b2, b1]],          # d(a2)
+        ]
+        dga = DGA.abstract(gradings=[0, 0, 0, 1, 1], differential=diff,
+                           ring=GroundRing.Z2, rot=0, num_components=1)
+        augs = dga.augmentations()
+        assert len(augs) == 5
+        for e0, e1 in product(augs, augs):
+            expected = {1: 1, 0: 2} if e0 is e1 else {0: 1}
+            assert dga.bilin_hom(e0, e1) == expected
+        # Pairwise non-homotopic: every off-diagonal polynomial differs from the
+        # diagonal one (the bilinearised invariant separates all 5 augmentations).
+        diags = {frozenset(dga.bilin_hom(e, e).items()) for e in augs}
+        assert diags == {frozenset({1: 1, 0: 2}.items())}
+
+    def test_bc_chekanov_eliashberg_table(self):
+        """Bourgeois-Chantraine, Section 9, the Chekanov-Eliashberg knot over Z/2:
+            d(a1) = 1 + b7 + b7 b6 b5 + b5 + b9 b8 b5
+            d(a2) = 1 + b9 + b5 b6 b9
+            d(a3) = 1 + b8 b7
+            d(a4) = 1 + b8 b9
+        3 augmentations; published table LCH^{eps_i,eps_i} = Z2[1] + Z2^2[0],
+        LCH^{eps_i,eps_j} = Z2[0] for i != j; pairwise non-homotopic."""
+        b5, b6, b7, b8, b9 = 1, 2, 3, 4, 5
+        diff = [
+            [], [], [], [], [],                                  # d(b5..b9) = 0
+            [[], [b7], [b7, b6, b5], [b5], [b9, b8, b5]],         # d(a1)
+            [[], [b9], [b5, b6, b9]],                             # d(a2)
+            [[], [b8, b7]],                                       # d(a3)
+            [[], [b8, b9]],                                       # d(a4)
+        ]
+        dga = DGA.abstract(gradings=[0, 0, 0, 0, 0, 1, 1, 1, 1], differential=diff,
+                           ring=GroundRing.Z2, rot=0, num_components=1)
+        augs = dga.augmentations()
+        assert len(augs) == 3
+        for e0, e1 in product(augs, augs):
+            expected = {1: 1, 0: 2} if e0 is e1 else {0: 1}
+            assert dga.bilin_hom(e0, e1) == expected
+
+    def test_diagonal_agreement(self):
+        """bilin_hom(eps, eps, gm) == eps.lin_hom, and is a member of all_lin_hom."""
+        for braid, ring in ((TREFOIL, 'Z3'), (FIG_EIGHT, 'Z3'), (M52_A, 'Z3')):
+            dga = Leg(braid).dga(ring)
+            members = {frozenset(p.items()) for p in dga.all_lin_hom()}
+            for eps in dga.augmentations():
+                assert dga.bilin_hom(eps, eps) == eps.lin_hom
+                assert frozenset(eps.lin_hom.items()) in members
+
+    def test_diagonal_agreement_z2(self):
+        dga = Leg('mK8_21').dga('Z2')
+        for eps in dga.augmentations():
+            assert dga.bilin_hom(eps, eps) == eps.lin_hom
+
+    def test_pair_independent_euler_characteristic(self):
+        """chi(bilin_hom(eps0, eps1, 0)) equals chi(eps.lin_hom) for every
+        ordered pair -- cheap, strong invariance check."""
+        for braid, ring in ((TREFOIL, 'Z3'), (FIG_EIGHT, 'Z3')):
+            dga = Leg(braid).dga(ring)
+            augs = dga.augmentations()
+            single_chis = {_chi(a.lin_hom) for a in augs}
+            assert len(single_chis) == 1
+            expected = next(iter(single_chis))
+            for e0, e1 in product(augs, augs):
+                assert _chi(dga.bilin_hom(e0, e1)) == expected
+
+    def test_domain_checks(self):
+        dga = Leg(TREFOIL).dga('Z3')
+        other = Leg(FIG_EIGHT).dga('Z3')
+        eps = dga.augmentations()[0]
+        eps_other = other.augmentations()[0]
+        with pytest.raises(ValueError, match='augmentations of this DGA'):
+            dga.bilin_hom(eps, eps_other)
+        eps_gm2 = dga.augmentations(grading_mod=2)[0]
+        with pytest.raises(ValueError, match='grading_mod'):
+            dga.bilin_hom(eps, eps_gm2)
+        zlam = Leg(TREFOIL).dga('Zlambda')
+        with pytest.raises(NotImplementedError):
+            zlam.bilin_hom(eps, eps)
+
+    def test_as_str(self):
+        dga = Leg(TREFOIL).dga('Z3')
+        eps = dga.augmentations()[0]
+        result = dga.bilin_hom(eps, eps, as_str=True)
+        assert isinstance(result, str)
+        assert result == eps.format_poincare()
+
+    def test_sabloff_bc_duality_knot_m52a(self):
+        """Theorem 1.5 of Bourgeois-Chantraine (see _assert_bilin_duality_knot),
+        exhaustively over all ordered augmentation pairs of the simplified
+        M52_A DGA -- a knot whose bilinearized homology is spread to degree
+        +-2, outside the H_*(S^1) boundary {-1,0,1}, so the |k|>=2 equality is
+        not vacuous. Simplified first per the user's request (fewer
+        augmentations, faster)."""
+        for ring in ('Z3', 'Z5'):
+            dga = Leg(M52_A).dga(ring).simplify()
+            augs = dga.augmentations()
+            for e0, e1 in product(augs, augs):
+                _assert_bilin_duality_knot(dga, e0, e1)
+
+    def test_sabloff_bc_duality_knot_mk9_45(self):
+        """Same, on both atlas representatives of mK9_45: mK9_45.1 specifically
+        has generators spanning gradings -2..2 and two distinct augmentation
+        classes (10 augmentations, not rigid like M52_A), so this exercises
+        the |k|>=2 equality non-vacuously across genuinely different pairs."""
+        for i in range(2):
+            dga = Leg(f'mK9_45.{i}').dga('Z2').simplify()
+            augs = dga.augmentations()
+            for e0, e1 in product(augs, augs):
+                _assert_bilin_duality_knot(dga, e0, e1)
+
+    def test_sabloff_bc_duality_knot_random_pairs(self):
+        """Random sample of ordered augmentation pairs on a larger knot
+        (mK7_1, 85 augmentations after simplification over Z/2) -- exhaustive
+        O(k^2) pairing isn't the point at this scale, so sample instead."""
+        rng = random.Random(0)
+        dga = Leg('mK7_1').dga('Z2').simplify()
+        augs = dga.augmentations()
+        for _ in range(200):
+            e0, e1 = rng.choice(augs), rng.choice(augs)
+            _assert_bilin_duality_knot(dga, e0, e1)
 
 
 # ---------------------------------------------------------------------------

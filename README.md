@@ -9,7 +9,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (3057 tests) |
+| `test_legendrian.py` | Test suite (3070 tests) |
 | `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
@@ -164,6 +164,7 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 | `augmentations(grading_mod, lambda_values, algorithm, max_search)` | All augmentations; cached by `(grading_mod, lambda_values, algorithm)`. Links supported over all rings (Z/2 and Z/n require `grading_mod \| 2·rot_c`). For Z/n (n>2): default sends λ→−1 for knots; for links, searches over all units (Z/n)^× per component. Override via `lambda_values={comp: val, …}`. Each returned `Augmentation.data` includes `('lambda', c)` keys for Z/n links. See the search-limit note below for `max_search`. |
 | `all_lin_hom(grading_mod, as_str, max_search)` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Cached. `max_search` is forwarded to `augmentations` (see the search-limit note below). |
 | `lin_hom_reps(grading_mod)` | `(poly, representative_augmentation)` pairs, one per distinct polynomial. |
+| `bilin_hom(eps0, eps1, grading_mod=0, as_str=False)` | Bilinearized Poincaré-Chekanov polynomial for the ordered pair `(eps0, eps1)` (Bourgeois–Chantraine). `eps0=eps1` reproduces `eps0.lin_hom`. Both must be `grading_mod`-graded augmentations of this DGA. Per-pair only (no all-pairs sweep); not over Z[λ]. |
 | `lin_hom_summary(format=False)` | Compact summary of all m-graded linearized-homology collections at once. Buckets augmentations by maximal grading modulus `M(ε)`; returns `{m: [(poly, rep_aug), …]}`, where each `poly` is a `{degree: dim}` dict — the same data as a Poincaré-Chekanov polynomial, but not formatted as one — keeping only those not derivable by coarsening a finer bucket. With `format=True`, returns `{m: [poly_str, …]}` instead, formatting each `poly` as a string in t (like `format_poincare`) and dropping the representative augmentations. Caches; if present, `all_lin_hom` derives from it instead of re-enumerating augmentations. |
 | `check_d_squared()` | Verify d²=0. Works for Z/2 and Z[λ₁,…,λₗ] including links. |
 | `aug_count(grading_mod=0)` | Normalized augmentation number \|ring\|^(−χ\*\_ρ/2) × \|Aug\_ρ\| (Z/2 and Z/p only). `grading_mod=0`: Z-graded (χ\*\_0 uses the shifted Euler characteristic of [NS06]); `grading_mod=ρ` odd: χ\*\_ρ = Σ\_{k=0}^{ρ−1}(−1)^k a\_k; `grading_mod=ρ` even, ρ>0: raises `NotImplementedError`. |
@@ -419,6 +420,21 @@ print(d.aug_count() == s.aug_count())      # True -- same normalized augmentatio
 dl = k.dga('Zlambda')
 sl = dl.simplify()
 print(sl.check_d_squared())                # True
+```
+
+### Bilinearized LCH
+
+```python
+from legendrian import Leg
+
+d = Leg('mK3_1').dga('Z3')
+augs = d.augmentations()
+e0, e1 = augs[0], augs[1]
+
+print(d.bilin_hom(e0, e0) == e0.lin_hom)  # True -- the diagonal is linearized homology
+print(d.bilin_hom(e0, e0))                # {1: 1, 0: 2}
+print(d.bilin_hom(e0, e1))                # {0: 1}  -- off-diagonal can be smaller,
+                                          #            distinguishing the two augmentations
 ```
 
 ### Multiple Legendrian reps

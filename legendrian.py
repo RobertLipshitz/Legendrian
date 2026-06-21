@@ -603,8 +603,11 @@ def _eval_letter(letter, augm_dict: dict, p: int) -> int:
     return pow(augm_dict[('lambda', c)], k, p)
 
 
-def _lin_diff_mat_zp(domain, rng, zn_d, augm_dict, p):
-    """Z/p linearized-differential matrix: domain → rng."""
+def _bilin_diff_mat_zp(domain, rng, zn_d, aug0_dict, aug1_dict, p):
+    """Z/p bilinearized-differential matrix: domain → rng, w.r.t. the ordered
+    pair (aug0, aug1). For the distinguished chord at position pos in a word,
+    aug0 evaluates every letter to its left and aug1 every letter to its
+    right; aug0=aug1 recovers the single-augmentation linearized matrix."""
     rng_idx = {g: i for i, g in enumerate(rng)}
     mat = [[0] * len(domain) for _ in range(len(rng))]
     for col, gen_d in enumerate(domain):
@@ -613,8 +616,10 @@ def _lin_diff_mat_zp(domain, rng, zn_d, augm_dict, p):
                 if a in rng_idx:
                     prod = coeff % p
                     for li, letter in enumerate(word):
-                        if li != pos:
-                            prod = (prod * _eval_letter(letter, augm_dict, p)) % p
+                        if li < pos:
+                            prod = (prod * _eval_letter(letter, aug0_dict, p)) % p
+                        elif li > pos:
+                            prod = (prod * _eval_letter(letter, aug1_dict, p)) % p
                     mat[rng_idx[a]][col] = (mat[rng_idx[a]][col] + prod) % p
     return mat
 
@@ -2824,6 +2829,24 @@ class DGA:
             aug_d.append([list(k) for k, v in cnt.items() if v % 2 == 1])
         return [[m for m in poly if len(m) == n] for poly in aug_d]
 
+    def _lin_diff_bilin_f2(self, eps0: 'Augmentation', eps1: 'Augmentation') -> List[List[List[int]]]:
+        """Degree-1 part of the bilinearized augmented differential d_{eps0,eps1},
+        over Z/2: for each chord position in a monomial, it survives iff every
+        letter to its left is sent to 1 by eps0 and every letter to its right is
+        sent to 1 by eps1. eps0=eps1 recovers lin_diff(eps0, n=1) (only the n=1
+        case generalizes to a bilinear pair; n=2 cup products stay single-aug)."""
+        d = self.differential
+        eps0_set, eps1_set = set(eps0.data), set(eps1.data)
+        result = []
+        for poly in d:
+            cnt = Counter()
+            for mono in poly:
+                for i, x in enumerate(mono):
+                    if all(g in eps0_set for g in mono[:i]) and all(g in eps1_set for g in mono[i + 1:]):
+                        cnt[x] += 1
+            result.append([[x] for x, v in cnt.items() if v % 2 == 1])
+        return result
+
     def _diff_matrix_f2(self, which: int, ld: List) -> List[List[int]]:
         """F_2 matrix of the linearized differential ld mapping _gens_spaces[which-1] → _gens_spaces[which]."""
         ld_out = {i + 1: frozenset(x for m in poly for x in m) for i, poly in enumerate(ld)}
@@ -2849,10 +2872,12 @@ class DGA:
         return (nullity_f2(self._diff_matrix_f2(place, ld), len(gs[place - 1])) -
                 _rank_f2(self._diff_matrix_f2(place - 1, ld)))
 
-    def _dim_homology_zn(self, place: int, augmentation: 'Augmentation') -> int:
-        """Dimension of Z/n linearized homology at grading position place (1-indexed in _gens_spaces)."""
+    def _dim_homology_zn(self, place: int, aug0: 'Augmentation', aug1: 'Augmentation') -> int:
+        """Dimension of Z/n bilinearized homology (w.r.t. the ordered pair
+        (aug0, aug1)) at grading position place (1-indexed in _gens_spaces).
+        aug0=aug1 recovers the single-augmentation linearized homology."""
         zn_d = self.differential
-        augm_dict = augmentation.data
+        aug0_dict, aug1_dict = aug0.data, aug1.data
         n = self.ring.modulus
         if not _is_prime(n):
             raise NotImplementedError(
@@ -2873,7 +2898,7 @@ class DGA:
             return ncols - rank_zn(mat)
 
         def diff_matrix_zn(which):
-            return _lin_diff_mat_zp(gs[which - 1], gs[which], zn_d, augm_dict, n)
+            return _bilin_diff_mat_zp(gs[which - 1], gs[which], zn_d, aug0_dict, aug1_dict, n)
 
         num = len(gs)
         if num == 1:
@@ -2884,20 +2909,31 @@ class DGA:
             return len(gs[num - 1]) - rank_zn(diff_matrix_zn(num - 1))
         return nullity_zn(diff_matrix_zn(place), len(gs[place - 1])) - rank_zn(diff_matrix_zn(place - 1))
 
-    def dim_homology(self, place: int, augmentation: 'Augmentation') -> int:
+    def dim_homology(self, place: int, aug1: 'Augmentation',
+                      aug2: Optional['Augmentation'] = None) -> int:
         """
-        Dimension of linearized homology at grading position place, with respect
-        to augmentation.  Dispatches to _dim_homology_z2 or _dim_homology_zn
-        depending on self.ring.
+        Dimension of homology at grading position place, with respect to aug1
+        (linearized) or the ordered pair (aug1, aug2) (bilinearized) when aug2
+        is given.  Dispatches to _dim_homology_z2 or _dim_homology_zn depending
+        on self.ring.
         """
+        if aug2 is None:
+            aug2 = aug1
         if self.ring == GroundRing.Z2:
-            return self._dim_homology_z2(place, self.lin_diff(augmentation))
+            return self._dim_homology_z2(place, self._lin_diff_bilin_f2(aug1, aug2))
         else:
-            return self._dim_homology_zn(place, augmentation)
+            return self._dim_homology_zn(place, aug1, aug2)
 
     def _lin_hom_as_dict(self, augm: 'Augmentation', grading_mod: int) -> Dict[int, int]:
+        """Poincaré-Chekanov polynomial for a single augmentation at grading_mod
+        -- the diagonal eps0=eps1=augm of _bilin_hom_as_dict."""
+        return self._bilin_hom_as_dict(augm, augm, grading_mod)
+
+    def _bilin_hom_as_dict(self, eps0: 'Augmentation', eps1: 'Augmentation',
+                            grading_mod: int) -> Dict[int, int]:
         """
-        Poincaré-Chekanov polynomial for a single augmentation at grading_mod.
+        Bilinearized Poincaré-Chekanov polynomial for the ordered pair (eps0, eps1)
+        at grading_mod. eps0=eps1 recovers _lin_hom_as_dict.
 
         For grading_mod=0 uses the integer-graded chain complex (differential is
         strictly degree -1 in ℤ, so adjacent-grade matrices are exact).
@@ -2912,14 +2948,14 @@ class DGA:
             max_g = max(gr)
             result: Dict[int, int] = {}
             if self.ring == GroundRing.Z2:
-                ld = self.lin_diff(augm)
+                ld = self._lin_diff_bilin_f2(eps0, eps1)
                 for k in range(1, len(gs) + 1):
                     dim = self._dim_homology_z2(k, ld)
                     if dim:
                         result[max_g - k + 1] = dim
             else:
                 for k in range(1, len(gs) + 1):
-                    dim = self.dim_homology(k, augm)
+                    dim = self._dim_homology_zn(k, eps0, eps1)
                     if dim:
                         result[max_g - k + 1] = dim
             return result
@@ -2932,7 +2968,7 @@ class DGA:
             spaces[g % n].append(i + 1)
 
         if self.ring == GroundRing.Z2:
-            ld = self.lin_diff(augm)
+            ld = self._lin_diff_bilin_f2(eps0, eps1)
             ld_out = {i + 1: frozenset(x for m in poly for x in m)
                       for i, poly in enumerate(ld)}
             result = {}
@@ -2946,12 +2982,12 @@ class DGA:
 
         else:
             zn_d = self.differential
-            augm_dict = augm.data
+            eps0_dict, eps1_dict = eps0.data, eps1.data
             p = self.ring.modulus
             result = {}
             for j in list(spaces):
-                mat_out = _lin_diff_mat_zp(spaces[j % n], spaces[(j - 1) % n], zn_d, augm_dict, p)
-                mat_in  = _lin_diff_mat_zp(spaces[(j + 1) % n], spaces[j % n], zn_d, augm_dict, p)
+                mat_out = _bilin_diff_mat_zp(spaces[j % n], spaces[(j - 1) % n], zn_d, eps0_dict, eps1_dict, p)
+                mat_in  = _bilin_diff_mat_zp(spaces[(j + 1) % n], spaces[j % n], zn_d, eps0_dict, eps1_dict, p)
                 dim = (len(spaces[j]) - _rank_zn(mat_out, p) - _rank_zn(mat_in, p))
                 if dim:
                     result[j] = dim
@@ -3077,6 +3113,45 @@ class DGA:
             raise NotImplementedError('lin_hom_reps not implemented over Z[λ]')
         self.all_lin_hom(grading_mod=grading_mod)
         return list(self._lin_hom_cache[grading_mod])
+
+    def bilin_hom(
+        self,
+        eps0: 'Augmentation',
+        eps1: 'Augmentation',
+        grading_mod: int = 0,
+        as_str: bool = False,
+    ) -> Union[Dict[int, int], str]:
+        """
+        Bilinearized Poincaré-Chekanov polynomial for the ordered pair (eps0, eps1).
+
+        eps0, eps1 must both be grading_mod-graded augmentations of this DGA
+        (e.g. drawn from self.augmentations(grading_mod=grading_mod)).  eps0=eps1
+        reproduces eps0.lin_hom.  Unlike the single-augmentation differential's
+        old abelianized format, the noncommutative word format keeps each
+        basepoint letter's position, so the eps0/eps1 split is well-defined
+        regardless of whether eps0(t_c) == eps1(t_c) -- no agree-on-λ requirement.
+
+        Computes the pair directly (no all-pairs enumeration); for k augmentations
+        an O(k²) sweep is left to a future homotopy-class bucketing pass.
+        Not supported over Z[λ] (augmentations aren't computed there).
+        """
+        if self.ring == GroundRing.ZLAMBDA:
+            raise NotImplementedError('bilin_hom is not computed directly over Z[λ].')
+        if eps0.dga is not self or eps1.dga is not self:
+            raise ValueError('eps0 and eps1 must be augmentations of this DGA')
+        if eps0.grading_mod != grading_mod or eps1.grading_mod != grading_mod:
+            raise ValueError(
+                f'eps0 and eps1 must both be grading_mod={grading_mod}-graded '
+                f'(got eps0.grading_mod={eps0.grading_mod}, eps1.grading_mod={eps1.grading_mod})'
+            )
+        _rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
+        if not all(_divisible(grading_mod, 2 * r) for r in _rots):
+            raise ValueError(
+                f"grading_mod={grading_mod} is out of domain for this diagram; "
+                f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
+            )
+        poly = self._bilin_hom_as_dict(eps0, eps1, grading_mod)
+        return _format_poincare(poly) if as_str else poly
 
     def aug_count(self, grading_mod: int = 0) -> float:
         """
