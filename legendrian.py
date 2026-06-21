@@ -579,6 +579,55 @@ def _quotient_basis_f2(ker_vecs, im_vecs, sz):
     return result_vecs
 
 
+def _null_space_zn(m, n):
+    """Null space (kernel basis) of a Z/n matrix m (list of row lists), n prime."""
+    if not m or not m[0]:
+        return []
+    c = len(m[0])
+    rref, pivot_cols = _rref_zn(m, n)
+    pivot_set = set(pivot_cols)
+    free_cols = [j for j in range(c) if j not in pivot_set]
+    basis = []
+    for fc in free_cols:
+        vec = [0] * c
+        vec[fc] = 1
+        for pi, pc in enumerate(pivot_cols):
+            if pi < len(rref):
+                vec[pc] = (-rref[pi][fc]) % n
+        basis.append(vec)
+    return basis
+
+
+def _quotient_basis_zn(ker_vecs, im_vecs, sz, n):
+    """Basis for ker/im over Z/n (n prime; both subspaces of (Z/n)^sz, im ⊆ ker)."""
+    if not ker_vecs:
+        return []
+    pivots: dict = {}
+
+    def reduce_vec(v):
+        reduced = list(v)
+        for pc in sorted(pivots):
+            factor = reduced[pc] % n
+            if factor:
+                reduced = [(reduced[j] - factor * pivots[pc][j]) % n for j in range(sz)]
+        return reduced
+
+    def record_pivot(reduced):
+        pc = next((j for j, x in enumerate(reduced) if x % n), None)
+        if pc is not None:
+            inv = pow(reduced[pc], -1, n)
+            pivots[pc] = [(x * inv) % n for x in reduced]
+        return pc
+
+    for v in im_vecs:
+        record_pivot(reduce_vec(v))
+    result_vecs = []
+    for v in ker_vecs:
+        if record_pivot(reduce_vec(v)) is not None:
+            result_vecs.append(v)
+    return result_vecs
+
+
 def _lin_diff_mat_f2(domain, rng, ld_out):
     """F_2 linearized-differential matrix: domain → rng.
 
@@ -3303,12 +3352,14 @@ class Augmentation:
               Z/p : Dict[int|tuple,int] generator → value; also ('lambda', c) → unit value
     dga     the parent DGA
 
-    Properties / methods (computed once, cached)
-    ---------------------------------------------
-    lin_hom          Dict[int, int]  Poincaré-Chekanov polynomial
-    cohomology_basis                 (Z/2 only) basis for linearized cohomology
+    Properties / methods
+    --------------------
+    lin_hom                Dict[int, int]  Poincaré-Chekanov polynomial (cached)
+    cohomology_basis(other=None)
+                            basis for (bilinearized, if other given) cohomology;
+                            Z/2 and prime Z/p
     double_products(return_dual_basis=False)
-                                     (Z/2 only) cup-product table; see method docstring
+                            (Z/2 only) cup-product table; see method docstring
     """
 
     def __init__(self, data, dga: DGA, grading_mod: int = 0) -> None:
@@ -3342,32 +3393,90 @@ class Augmentation:
         """Format self.lin_hom as a Poincaré polynomial string in t."""
         return _format_poincare(self.lin_hom)
 
-    @cached_property
-    def cohomology_basis(self):
+    def cohomology_basis(self, other: Optional['Augmentation'] = None):
         """
-        Basis for linearized cohomology (Z/2 only).
+        Basis for the (bilinearized, if other is given) linearized cohomology
+        of the ordered pair (self, other). other=None (default) is the
+        diagonal other=self, recovering the original single-augmentation
+        cohomology. Z/2 and prime Z/p; not Z[λ] or composite Z/n (homology
+        dimensions require a field).
 
-        Returns ``List[List[List[int]]]``:
+        Not cached (recomputed on every call) -- matches DGA.bilin_hom's style.
+
+        Order-sensitive when other is given: this is ker(outgoing)/im(incoming)
+        of the bilinearized differential d_{self,other}, the same complex
+        DGA.bilin_hom(self, other) computes the dimensions of -- unlike those
+        dimensions (which satisfy Sabloff/BC duality against the swapped
+        pair), the basis itself has no swap symmetry.
+
+        Returns ``List[List[List[Tuple[int, int]]]]``:
           - Outer list: one entry per grading space, ordered highest grade first
             (same order as ``DGA._gens_spaces``).
           - Middle list: basis vectors for the cohomology at that grade.
-          - Inner list: 1-indexed generator numbers where the F_2 basis vector
-            has a 1 (i.e., the support of the basis vector as a subset of
-            generators).
+          - Inner list: the basis vector as ``(generator, coefficient)`` pairs —
+            1-indexed generator numbers with their nonzero ``Z/p`` coefficient
+            (always ``1`` over Z/2). Zero-coefficient generators are omitted.
 
-        Example: ``[[4]], [[1, 3], [2]]]`` means the highest-grade cohomology
-        is 1-dimensional spanned by ``a_4``, and the next grade is 2-dimensional
-        spanned by ``a_1 + a_3`` and ``a_2``.
+        Example: ``[[[(4, 1)]], [[(1, 1), (3, 1)], [(2, 1)]]]`` means the
+        highest-grade cohomology is 1-dimensional spanned by ``a_4``, and the
+        next grade is 2-dimensional spanned by ``a_1 + a_3`` and ``a_2``. Over
+        Z/3 a vector like ``[(1, 2), (2, 1)]`` denotes ``2·a_1 + a_2``.
         """
-        if self.dga.ring != GroundRing.Z2:
+        if other is None:
+            other = self
+        elif other.dga is not self.dga:
+            raise ValueError('other must be an augmentation of the same DGA')
+        ring = self.dga.ring
+        if ring == GroundRing.ZLAMBDA:
+            raise NotImplementedError('cohomology_basis not implemented over Z[λ]')
+        if ring != GroundRing.Z2 and not _is_prime(ring.modulus):
             raise NotImplementedError(
-                'cohomology_basis is only implemented over Z/2'
+                f'cohomology_basis requires a field coefficient ring; '
+                f'Z/{ring.modulus} is not a field (n must be prime).'
             )
 
-        ld = self.dga.lin_diff(self)
         gs = self.dga._gens_spaces
         n_spaces = len(gs)
         result = []
+
+        if ring == GroundRing.Z2:
+            ld = self.dga._lin_diff_bilin_f2(self, other)
+            for k in range(1, n_spaces + 1):
+                space = gs[k - 1]
+                if not space:
+                    result.append([])
+                    continue
+                # Kernel of outgoing differential
+                if k == n_spaces or not gs[k]:
+                    ker_basis = [[1 if i == j else 0 for j in range(len(space))]
+                                 for i in range(len(space))]
+                else:
+                    mat_k = self.dga._diff_matrix_f2(k, ld)
+                    if mat_k and mat_k[0]:
+                        ker_basis = _null_space_f2(mat_k)
+                    else:
+                        ker_basis = [[1 if i == j else 0 for j in range(len(space))]
+                                     for i in range(len(space))]
+                # Image of incoming differential (columns of mat_{k-1})
+                if k == 1 or not gs[k - 2]:
+                    im_vecs = []
+                else:
+                    mat_in = self.dga._diff_matrix_f2(k - 1, ld)
+                    if mat_in and mat_in[0]:
+                        n_cols = len(mat_in[0])
+                        im_vecs = [[mat_in[r][c] for r in range(len(mat_in))]
+                                   for c in range(n_cols)]
+                    else:
+                        im_vecs = []
+                # Homology = ker / im
+                hom_vecs = _quotient_basis_f2(ker_basis, im_vecs, len(space))
+                cohom = [[(space[i], v) for i, v in enumerate(vec) if v] for vec in hom_vecs]
+                result.append([c for c in cohom if c])
+            return result
+
+        p = ring.modulus
+        zn_d = self.dga.differential
+        self_dict, other_dict = self.data, other.data
         for k in range(1, n_spaces + 1):
             space = gs[k - 1]
             if not space:
@@ -3378,9 +3487,9 @@ class Augmentation:
                 ker_basis = [[1 if i == j else 0 for j in range(len(space))]
                              for i in range(len(space))]
             else:
-                mat_k = self.dga._diff_matrix_f2(k, ld)
+                mat_k = _bilin_diff_mat_zp(space, gs[k], zn_d, self_dict, other_dict, p)
                 if mat_k and mat_k[0]:
-                    ker_basis = _null_space_f2(mat_k)
+                    ker_basis = _null_space_zn(mat_k, p)
                 else:
                     ker_basis = [[1 if i == j else 0 for j in range(len(space))]
                                  for i in range(len(space))]
@@ -3388,7 +3497,7 @@ class Augmentation:
             if k == 1 or not gs[k - 2]:
                 im_vecs = []
             else:
-                mat_in = self.dga._diff_matrix_f2(k - 1, ld)
+                mat_in = _bilin_diff_mat_zp(gs[k - 2], space, zn_d, self_dict, other_dict, p)
                 if mat_in and mat_in[0]:
                     n_cols = len(mat_in[0])
                     im_vecs = [[mat_in[r][c] for r in range(len(mat_in))]
@@ -3396,8 +3505,8 @@ class Augmentation:
                 else:
                     im_vecs = []
             # Homology = ker / im
-            hom_vecs = _quotient_basis_f2(ker_basis, im_vecs, len(space))
-            cohom = [[space[i] for i, v in enumerate(vec) if v] for vec in hom_vecs]
+            hom_vecs = _quotient_basis_zn(ker_basis, im_vecs, len(space), p)
+            cohom = [[(space[i], v) for i, v in enumerate(vec) if v] for vec in hom_vecs]
             result.append([c for c in cohom if c])
         return result
 
@@ -3432,7 +3541,11 @@ class Augmentation:
         n_spaces = len(gs)
 
         # co_basis: chain-cycle representatives (for decode and return value).
-        co_basis = [gen for space in self.cohomology_basis for gen in space]
+        # cohomology_basis returns (gen, coeff) pairs; over Z/2 coeff is always 1,
+        # so we keep only the generator supports here.
+        cohomology_basis = [[[g for g, _ in vec] for vec in space]
+                            for space in self.cohomology_basis()]
+        co_basis = [gen for space in cohomology_basis for gen in space]
         co_basis_sets = [set(cb) for cb in co_basis]
 
         # dual_co_basis: cochain-cocycle representatives, Kronecker-dual to co_basis.
@@ -3441,7 +3554,7 @@ class Augmentation:
         dual_co_basis: List[List[int]] = []
         for k in range(1, n_spaces + 1):
             space = gs[k - 1]
-            space_chain_cycles = self.cohomology_basis[k - 1]
+            space_chain_cycles = cohomology_basis[k - 1]
             if not space or not space_chain_cycles:
                 continue
             n_k = len(space)

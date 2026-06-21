@@ -515,7 +515,7 @@ class TestCohomologyBasis:
         for dga, augm in self._z2_augmentations_through_9():
             max_g = max(dga.leg.grading)
             lh = augm.lin_hom
-            for k, space_basis in enumerate(augm.cohomology_basis):
+            for k, space_basis in enumerate(augm.cohomology_basis()):
                 grade = max_g - k
                 expected = lh.get(grade, 0)
                 assert len(space_basis) == expected, (
@@ -528,7 +528,7 @@ class TestCohomologyBasis:
         for dga, augm in self._z2_augmentations_through_9():
             gs = dga._gens_spaces
             ld = dga.lin_diff(augm)
-            for k, space_basis in enumerate(augm.cohomology_basis):
+            for k, space_basis in enumerate(augm.cohomology_basis()):
                 space = gs[k]
                 # No outgoing differential from the last grading space
                 if k + 1 >= len(gs) or not gs[k + 1]:
@@ -536,14 +536,15 @@ class TestCohomologyBasis:
                 mat = dga._diff_matrix_f2(k + 1, ld)
                 if not mat or not mat[0]:
                     continue
-                for vec_gens in space_basis:
-                    coords = [1 if g in vec_gens else 0 for g in space]
+                for vec in space_basis:
+                    cf = dict(vec)  # (gen, coeff) pairs -> coeff lookup
+                    coords = [cf.get(g, 0) for g in space]
                     image = [
                         sum(mat[r][c] * coords[c] for c in range(len(space))) % 2
                         for r in range(len(mat))
                     ]
                     assert all(v == 0 for v in image), (
-                        f"basis vector {vec_gens} at grade-space {k} is not a cycle"
+                        f"basis vector {vec} at grade-space {k} is not a cycle"
                     )
 
     def test_cohomology_basis_independent_of_image(self):
@@ -552,7 +553,7 @@ class TestCohomologyBasis:
         for dga, augm in self._z2_augmentations_through_9():
             gs = dga._gens_spaces
             ld = dga.lin_diff(augm)
-            for k, space_basis in enumerate(augm.cohomology_basis):
+            for k, space_basis in enumerate(augm.cohomology_basis()):
                 if not space_basis:
                     continue
                 space = gs[k]
@@ -569,14 +570,99 @@ class TestCohomologyBasis:
                         im_rows = []
                 # Cohom basis vectors as coordinate rows
                 cohom_rows = [
-                    [1 if g in vec_gens else 0 for g in space]
-                    for vec_gens in space_basis
+                    [dict(vec).get(g, 0) for g in space]
+                    for vec in space_basis
                 ]
                 rank_im = _rank_f2(im_rows)
                 rank_combined = _rank_f2(im_rows + cohom_rows)
                 assert rank_combined == rank_im + len(cohom_rows), (
                     f"grade-space {k}: cohomology_basis vectors not independent of image"
                 )
+
+
+# ---------------------------------------------------------------------------
+# Section 4b2: Bilinear / Z-p cohomology_basis (generalization of TestCohomologyBasis)
+# ---------------------------------------------------------------------------
+
+class TestBilinCohomologyBasis:
+    """cohomology_basis(other=None) over prime Z/p, and the off-diagonal
+    (bilinearized) case for both Z/2 and Z/p -- cross-checked directly against
+    DGA.bilin_hom's independently-computed (rank/nullity, not basis) dimensions."""
+
+    def test_diagonal_zp_matches_lin_hom(self):
+        for ring in ('Z3', 'Z5'):
+            for braid in (TREFOIL, FIG_EIGHT, M52_A):
+                dga = Leg(braid).dga(ring)
+                max_g = max(dga.gradings)
+                for augm in dga.augmentations():
+                    lh = augm.lin_hom
+                    for k, space_basis in enumerate(augm.cohomology_basis()):
+                        grade = max_g - k
+                        assert len(space_basis) == lh.get(grade, 0), (
+                            f"{braid}/{ring} grade {grade}: cohomology_basis has "
+                            f"{len(space_basis)} vectors, lin_hom says {lh.get(grade, 0)}"
+                        )
+
+    def test_bilin_lengths_match_bilin_hom_z2(self):
+        for braid in (TREFOIL, FIG_EIGHT):
+            dga = Leg(braid).dga('Z2')
+            max_g = max(dga.gradings)
+            augs = dga.augmentations()
+            for e0, e1 in product(augs, augs):
+                bh = dga.bilin_hom(e0, e1)
+                for k, space_basis in enumerate(e0.cohomology_basis(e1)):
+                    grade = max_g - k
+                    assert len(space_basis) == bh.get(grade, 0), (
+                        f"{braid}/Z2 grade {grade}: cohomology_basis(other) has "
+                        f"{len(space_basis)} vectors, bilin_hom says {bh.get(grade, 0)}"
+                    )
+
+    def test_bilin_lengths_match_bilin_hom_zp(self):
+        for ring in ('Z3', 'Z5'):
+            dga = Leg(M52_A).dga(ring)
+            max_g = max(dga.gradings)
+            augs = dga.augmentations()
+            for e0, e1 in product(augs, augs):
+                bh = dga.bilin_hom(e0, e1)
+                for k, space_basis in enumerate(e0.cohomology_basis(e1)):
+                    grade = max_g - k
+                    assert len(space_basis) == bh.get(grade, 0), (
+                        f"M52_A/{ring} grade {grade}: cohomology_basis(other) has "
+                        f"{len(space_basis)} vectors, bilin_hom says {bh.get(grade, 0)}"
+                    )
+
+    def test_other_must_be_same_dga(self):
+        dga1 = Leg(TREFOIL).dga('Z3')
+        dga2 = Leg(FIG_EIGHT).dga('Z3')
+        e0 = dga1.augmentations()[0]
+        e1 = dga2.augmentations()[0]
+        with pytest.raises(ValueError, match='same DGA'):
+            e0.cohomology_basis(e1)
+
+    def test_bilin_basis_vectors_are_cycles_zp(self):
+        """The returned Z/p (generator, coefficient) vectors are genuine cycles of
+        the bilinearized differential -- validates the coefficients themselves, not
+        just the per-grade counts (which the length tests already cover)."""
+        for ring, p in (('Z3', 3), ('Z5', 5)):
+            dga = Leg(M52_A).dga(ring)
+            gs = dga._gens_spaces
+            augs = dga.augmentations()
+            for e0, e1 in product(augs, augs):
+                for idx, space_basis in enumerate(e0.cohomology_basis(e1)):
+                    space = gs[idx]
+                    if idx + 1 >= len(gs) or not gs[idx + 1]:
+                        continue  # no outgoing differential from the last space
+                    mat = _bilin_diff_mat_zp(space, gs[idx + 1], dga.differential,
+                                             e0.data, e1.data, p)
+                    if not mat or not mat[0]:
+                        continue
+                    for vec in space_basis:
+                        cf = dict(vec)
+                        coords = [cf.get(g, 0) for g in space]
+                        image = [sum(mat[r][c] * coords[c] for c in range(len(space))) % p
+                                 for r in range(len(mat))]
+                        assert all(v == 0 for v in image), \
+                            f"{ring}: basis vector {vec} (grade-space {idx}) is not a cycle"
 
 
 # ---------------------------------------------------------------------------
@@ -1986,12 +2072,21 @@ class TestNotImplemented:
         with pytest.raises(NotImplementedError):
             _ = augm.lin_hom
 
-    def test_cohomology_basis_zn_raises(self):
+    def test_cohomology_basis_composite_zn_raises(self):
+        """Prime Z/p is supported (see TestBilinCohomologyBasis); composite Z/n
+        is not, since homology dimensions require a field."""
         k = Leg(TREFOIL)
-        bad_dga = DGA(k, GroundRing.Zn(3))
+        bad_dga = DGA(k, GroundRing.Zn(4))
         augm = Augmentation({1: 1}, bad_dga)
         with pytest.raises(NotImplementedError):
-            _ = augm.cohomology_basis
+            augm.cohomology_basis()
+
+    def test_cohomology_basis_zlambda_raises(self):
+        k = Leg(TREFOIL)
+        bad_dga = DGA(k, GroundRing.ZLAMBDA)
+        augm = Augmentation({1: 1}, bad_dga)
+        with pytest.raises(NotImplementedError):
+            augm.cohomology_basis()
 
 
 # ---------------------------------------------------------------------------

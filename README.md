@@ -9,7 +9,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (3070 tests) |
+| `test_legendrian.py` | Test suite (3076 tests) |
 | `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
@@ -185,7 +185,7 @@ A single augmentation ε: (DGA generators) → (ground ring). Obtained via `DGA.
 | `dga` | The parent `DGA` |
 | `lin_hom` | Poincaré-Chekanov polynomial `{grading: dim}`; cached |
 | `format_poincare()` | `lin_hom` formatted as a polynomial string in t |
-| `cohomology_basis` | Basis for linearized cohomology (Z/2 only); cached. Returns `List[List[List[int]]]`: outer list is one entry per grading space (highest grade first), middle list is the basis for that grade, inner list is the 1-indexed generator numbers whose F_2 coefficient is 1 in that basis vector. |
+| `cohomology_basis(other=None)` | Basis for linearized cohomology (Z/2 and prime Z/p); not cached (matches `bilin_hom`'s style). `other=None` is the diagonal (single-augmentation) case; passing another augmentation of the same `DGA` gives a basis for the *bilinearized* cohomology of the ordered pair `(self, other)` — its dimensions agree with `dga.bilin_hom(self, other)`, but (unlike those dimensions) the basis itself is order-sensitive. Returns `List[List[List[Tuple[int,int]]]]`: outer list is one entry per grading space (highest grade first), middle list is the basis for that grade, inner list is the basis vector as `(generator, coefficient)` pairs (1-indexed generators, nonzero Z/p coefficients; always `1` over Z/2). |
 | `double_products(return_dual_basis=False)` | Cup-product table `(table, co_basis)` on linearized cohomology (Z/2 only); see [CEKSW11]. `table[j][k]` is `'.'` (zero) or a list of positions into `co_basis` whose F₂ sum is the product; degree convention `|m₂(α,β)| = |α|+|β|+1`. Pass `return_dual_basis=True` to also get the cochain-cocycle reps used as m₂ inputs. Cached. |
 
 ### `GroundRing`
@@ -435,6 +435,10 @@ print(d.bilin_hom(e0, e0) == e0.lin_hom)  # True -- the diagonal is linearized h
 print(d.bilin_hom(e0, e0))                # {1: 1, 0: 2}
 print(d.bilin_hom(e0, e1))                # {0: 1}  -- off-diagonal can be smaller,
                                           #            distinguishing the two augmentations
+
+# cohomology_basis(other) gives an actual basis (as (generator, coefficient) pairs),
+# not just the dimensions bilin_hom counts:
+print(e0.cohomology_basis(e1))             # [[], [[(4, 1)]], []] -- matches bilin_hom(e0, e1)'s {0: 1}
 ```
 
 ### Multiple Legendrian reps
