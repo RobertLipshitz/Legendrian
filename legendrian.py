@@ -877,15 +877,24 @@ def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: Ground
                          names: Optional[List[str]] = None, verbose: bool = False):
     """Greedy algebraic handle cancellation on the word -> coeff format.
 
-    Returns (new_gradings, new_diff_list, new_names) for the surviving
-    generators, renumbered 1..k in increasing order of original generator
-    number.  A surviving generator keeps its original label in new_names (it is
-    still "the same" generator, now with extra differential terms); new_names is
-    None when names is None.
+    Returns (new_gradings, new_diff_list, new_names, remap, proj) for the
+    surviving generators, renumbered 1..k in increasing order of original
+    generator number.  A surviving generator keeps its original label in
+    new_names (it is still "the same" generator, now with extra differential
+    terms); new_names is None when names is None.
+
+    remap maps each surviving original (1-indexed) generator to its new index.
+    proj records the destabilization projection π on the cancelled generators:
+    it maps each removed original generator to its image (a poly over the
+    new-indexed survivors) under the algebra map x -> 0, y -> Y.  Together
+    (remap, proj) determine π on every original generator, so an augmentation
+    of the result can be pulled back to one of the input (see
+    DGA.pullback_augmentation).
     """
     n = len(diff_list)
     alive = set(range(1, n + 1))
     diff = {g: dict(diff_list[g - 1]) for g in alive}
+    proj: Dict[int, Dict[tuple, int]] = {}  # removed gen -> poly over live gens
 
     while True:
         pivot = _find_simplify_pivot(diff, alive, ring)
@@ -904,6 +913,12 @@ def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: Ground
             gens_z = {g for word in diff[z] for g in word}
             if x in gens_z or y in gens_z:
                 diff[z] = _apply_phi(diff[z], x, y, Y, ring)
+        # Record this step of π (x -> 0, y -> Y) and push it through the images
+        # already recorded, so every stored image stays expressed in live gens.
+        for r in proj:
+            proj[r] = _apply_phi(proj[r], x, y, Y, ring)
+        proj[x] = {}
+        proj[y] = Y
         if verbose:
             print(f'simplify: cancelled generators ({x}, {y})')
 
@@ -911,12 +926,19 @@ def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: Ground
     remap = {old: i + 1 for i, old in enumerate(survivors)}
     new_gradings = [gradings[old - 1] for old in survivors]
     new_names = [names[old - 1] for old in survivors] if names is not None else None
+
+    def _remap_word(word):
+        return tuple(remap[g] if isinstance(g, int) else g for g in word)
+
     new_diff = [
-        {tuple(remap[g] if isinstance(g, int) else g for g in word): c
-         for word, c in diff[old].items()}
+        {_remap_word(word): c for word, c in diff[old].items()}
         for old in survivors
     ]
-    return new_gradings, new_diff, new_names
+    proj_remapped = {
+        r: {_remap_word(word): c for word, c in poly.items()}
+        for r, poly in proj.items()
+    }
+    return new_gradings, new_diff, new_names, remap, proj_remapped
 
 
 # --- Z/2 analogue of the above, on the native list-of-monomials format ---
@@ -983,13 +1005,15 @@ def _simplify_z2_diff(diff_list: List[list], gradings: List[int],
 
     Z/2 has no lambda, and its only unit is 1, so every nonzero coefficient is
     automatically a unit -- "coefficient" reduces to set membership mod 2.
-    Returns (new_gradings, new_diff_list, new_names) for the surviving
-    generators; surviving generators keep their original label (new_names is
-    None when names is None).
+    Returns (new_gradings, new_diff_list, new_names, remap, proj) for the
+    surviving generators; surviving generators keep their original label
+    (new_names is None when names is None).  See _simplify_dict_diff for the
+    meaning of remap and proj (the destabilization projection).
     """
     n = len(diff_list)
     alive = set(range(1, n + 1))
     diff = {g: _z2_normalize(diff_list[g - 1]) for g in alive}
+    proj: Dict[int, set] = {}  # removed gen -> poly (set of words) over live gens
 
     while True:
         pivot = _find_z2_simplify_pivot(diff, alive)
@@ -1005,6 +1029,10 @@ def _simplify_z2_diff(diff_list: List[list], gradings: List[int],
             gens_z = {g for word in diff[z] for g in word}
             if x in gens_z or y in gens_z:
                 diff[z] = _z2_apply_phi(diff[z], x, y, Y)
+        for r in proj:
+            proj[r] = _z2_apply_phi(proj[r], x, y, Y)
+        proj[x] = set()
+        proj[y] = Y
         if verbose:
             print(f'simplify: cancelled generators ({x}, {y})')
 
@@ -1016,7 +1044,11 @@ def _simplify_z2_diff(diff_list: List[list], gradings: List[int],
         sorted([remap[g] for g in word] for word in diff[old])
         for old in survivors
     ]
-    return new_gradings, new_diff, new_names
+    proj_remapped = {
+        r: {tuple(remap[g] for g in word) for word in poly}
+        for r, poly in proj.items()
+    }
+    return new_gradings, new_diff, new_names, remap, proj_remapped
 
 
 # ============================================================
@@ -2270,6 +2302,11 @@ class DGA:
         self._aug_search_size_cache: Dict[tuple, int] = {}
         self._lin_hom_cache: Dict[int, List[Tuple[Dict[int, int], 'Augmentation']]] = {}
         self._lin_hom_summary_cache: Optional[Dict[int, List[Tuple[Dict[int, int], 'Augmentation']]]] = None
+        # Set by simplify() on its result: the destabilization projection back to
+        # the source DGA, consumed by pullback_augmentation. None otherwise.
+        self._simplify_source: Optional['DGA'] = None
+        self._simplify_survivor_map: Optional[Dict[int, int]] = None
+        self._simplify_proj: Optional[Dict[int, Any]] = None
 
     @classmethod
     def abstract(
@@ -2303,6 +2340,9 @@ class DGA:
         self._aug_search_size_cache = {}
         self._lin_hom_cache = {}
         self._lin_hom_summary_cache = None
+        self._simplify_source = None
+        self._simplify_survivor_map = None
+        self._simplify_proj = None
         return self
 
     @property
@@ -3467,16 +3507,20 @@ class DGA:
         Generator labels carry through: a surviving generator keeps the label it
         had here (self.names, or a[i] by the original numbering when unnamed), so
         print_differential on the result refers back to the original generators.
+
+        The result also records the destabilization projection π back to self,
+        so an augmentation of the (smaller) result can be pulled back to one of
+        self via result.pullback_augmentation(...).
         """
         base_names = (self.names if self.names is not None
                       else [f'a[{i + 1}]' for i in range(len(self.gradings))])
         if self.ring == GroundRing.Z2:
-            new_gradings, new_diff, new_names = _simplify_z2_diff(
+            new_gradings, new_diff, new_names, remap, proj = _simplify_z2_diff(
                 self.differential, self.gradings, base_names, verbose=verbose)
         else:
-            new_gradings, new_diff, new_names = _simplify_dict_diff(
+            new_gradings, new_diff, new_names, remap, proj = _simplify_dict_diff(
                 self.differential, self.gradings, self.ring, base_names, verbose=verbose)
-        return DGA.abstract(
+        result = DGA.abstract(
             gradings=new_gradings,
             differential=new_diff,
             ring=self.ring,
@@ -3484,6 +3528,84 @@ class DGA:
             num_components=self.num_components,
             names=new_names,
         )
+        result._simplify_source = self
+        result._simplify_survivor_map = remap
+        result._simplify_proj = proj
+        return result
+
+    def pullback_augmentation(self, aug: 'Augmentation') -> 'Augmentation':
+        """Pull an augmentation of this simplified DGA back to its source.
+
+        self must be the output of source.simplify().  Given an augmentation ε
+        of self (call it B), returns ε∘π, the corresponding augmentation of the
+        source DGA (call it A), where π: A → B is the destabilization projection
+        recorded by simplify().  Concretely, a surviving generator inherits ε's
+        value, while a cancelled generator y is sent to ε(Y) for the image Y that
+        simplify() substituted for it (and the partner x to 0); these values are
+        exactly the ones forced on A by the augmentation equation ε∘∂_A = 0.
+
+        The map is injective, with inverse (on its image) = restriction to the
+        surviving generators.  It is *not* onto in general: each cancelled pair
+        whose removed source generator x has degree 0 contributes a free choice
+        of ε(x) ∈ ground-ring that pullback always sets to 0, so
+        |Aug(A)| = |Aug(B)| · |ring|^(# such pairs).  Existence is preserved,
+        though -- Aug(B) is nonempty iff Aug(A) is -- so this is exactly what you
+        want to find (or rule out) an augmentation on the smaller B and transport
+        it back to A.
+        """
+        source = self._simplify_source
+        if source is None:
+            raise ValueError(
+                'pullback_augmentation requires a DGA produced by simplify(); '
+                'this DGA records no projection.'
+            )
+        if aug.dga is not self:
+            raise ValueError('augmentation does not belong to this DGA')
+        if self.ring == GroundRing.ZLAMBDA:
+            raise NotImplementedError('augmentations are not defined over Z[λ]')
+        survivor_map = cast(Dict[int, int], self._simplify_survivor_map)
+        proj = cast(Dict[int, Any], self._simplify_proj)
+        gr = source.gradings
+        gm = aug.grading_mod
+
+        def is_grade0(x: int) -> bool:
+            return x == 0 if gm == 0 else x % gm == 0
+
+        if self.ring == GroundRing.Z2:
+            eps = set(aug.data)  # B generators sent to 1
+            src_data = []
+            for g in range(1, len(gr) + 1):
+                if not is_grade0(gr[g - 1]):
+                    continue
+                if g in survivor_map:
+                    val = 1 if survivor_map[g] in eps else 0
+                else:
+                    val = 0
+                    for word in proj[g]:
+                        if all(b in eps for b in word):
+                            val ^= 1
+                if val:
+                    src_data.append(g)
+            return Augmentation(sorted(src_data), source, gm)
+
+        n = self.ring.modulus
+        aug_dict = aug.data  # dict over B generators and ('lambda', c) units
+        # λ-values are basepoint data, untouched by simplify -- copy them through.
+        src_data = {k: v for k, v in aug_dict.items() if isinstance(k, tuple)}
+        for g in range(1, len(gr) + 1):
+            if not is_grade0(gr[g - 1]):
+                continue
+            if g in survivor_map:
+                src_data[g] = aug_dict.get(survivor_map[g], 0)
+            else:
+                val = 0
+                for word, coeff in proj[g].items():
+                    term = coeff % n
+                    for letter in word:
+                        term = (term * _eval_letter(letter, aug_dict, n)) % n
+                    val = (val + term) % n
+                src_data[g] = val
+        return Augmentation(src_data, source, gm)
 
 
 # ============================================================

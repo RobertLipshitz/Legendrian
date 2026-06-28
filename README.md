@@ -9,7 +9,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (3087 tests) |
+| `test_legendrian.py` | Test suite (3093 tests) |
 | `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
@@ -171,7 +171,8 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 | `check_d_squared()` | Verify d²=0. Works for Z/2 and Z[λ₁,…,λₗ] including links. |
 | `aug_count(grading_mod=0)` | Normalized augmentation number \|ring\|^(−χ\*\_ρ/2) × \|Aug\_ρ\| (Z/2 and Z/p only). `grading_mod=0`: Z-graded (χ\*\_0 uses the shifted Euler characteristic of [NS06]); `grading_mod=ρ` odd: χ\*\_ρ = Σ\_{k=0}^{ρ−1}(−1)^k a\_k; `grading_mod=ρ` even, ρ>0: raises `NotImplementedError`. |
 | `print_differential()` | Print d(<gen>) for each generator. Uses generator labels when set (see `simplify`), else `a[i]`. Displays λ₁, λ₂, … for multi-component links. |
-| `simplify(verbose=False)` | Simplify by algebraic handle cancellation (stable tame equivalence): repeatedly eliminates a generator pair `(x, y)` where `d(x)` has no constant term and contains `y` in exactly one monomial with a unit coefficient. Returns a new, generally smaller, `Leg`-less `DGA` with the same `augmentations`, `all_lin_hom`, `aug_count`, and `lin_hom_summary`. Each surviving generator keeps its original label, so `print_differential` on the result refers back to the original `a[i]` numbering. Non-mutating (never modifies `self`); supported for Z/2, Z[λ], and Z/n. |
+| `simplify(verbose=False)` | Simplify by algebraic handle cancellation (stable tame equivalence): repeatedly eliminates a generator pair `(x, y)` where `d(x)` has no constant term and contains `y` in exactly one monomial with a unit coefficient. Returns a new, generally smaller, `Leg`-less `DGA` with the same `augmentations`, `all_lin_hom`, `aug_count`, and `lin_hom_summary`. Each surviving generator keeps its original label, so `print_differential` on the result refers back to the original `a[i]` numbering. The result also records the destabilization projection back to `self`, consumed by `pullback_augmentation`. Non-mutating (never modifies `self`); supported for Z/2, Z[λ], and Z/n. |
+| `pullback_augmentation(aug)` | (On a DGA returned by `simplify()`.) Transport an augmentation `aug` of the simplified DGA back to a corresponding augmentation of the source, along the recorded destabilization projection π: a surviving generator inherits `aug`'s value, while a cancelled generator is sent to the (forced) value of the polynomial that `simplify()` substituted for it. Injective; existence-preserving but not onto (each cancelled degree-0 generator drops a free `ε`-choice, so `\|Aug(source)\| = \|Aug(simplified)\| · \|ring\|^k`). Lets you find or rule out an augmentation on the smaller DGA and lift it back. |
 
 The `grading_mod` parameter controls grading: `0` = Z-graded, `1` = ungraded, `n ≥ 2` = Z/n-graded.
 
@@ -418,6 +419,10 @@ d = k.dga()                                # Z/2
 s = d.simplify()                           # algebraic handle cancellation -> smaller DGA
 print(d.all_lin_hom() == s.all_lin_hom())  # True -- same linearized homology
 print(d.aug_count() == s.aug_count())      # True -- same normalized augmentation count
+
+# Find an augmentation on the smaller DGA and lift it back to the original.
+eps_s = s.augmentations()[0]
+eps_d = s.pullback_augmentation(eps_s)     # a genuine augmentation of d
 
 dl = k.dga('Zlambda')
 sl = dl.simplify()

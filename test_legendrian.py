@@ -2012,6 +2012,111 @@ class TestDGASimplify:
             )
 
 
+def _aug_canon(a):
+    """Hashable canonical form of an Augmentation's data, for set comparison."""
+    if isinstance(a.data, list):
+        return ('L', tuple(sorted(a.data)))
+    return ('D', tuple(sorted(a.data.items(), key=lambda kv: str(kv[0]))))
+
+
+class TestPullbackAugmentation:
+    """DGA.pullback_augmentation: transport an augmentation of a simplified DGA
+    back to its source along the destabilization projection π recorded by
+    simplify(). The map ε ↦ ε∘π is injective with image exactly the source
+    augmentations that vanish on the cancelled degree-0 generators."""
+
+    def test_worked_example_z2(self):
+        """d(x) = y + a*b cancels the pair (x, y) with π(y) = a*b. An
+        augmentation of B={a,b} pulls back to A with ε(y) forced to ε(a)·ε(b)
+        and ε(x)=0 -- the value the augmentation equation ε∘d(x)=0 demands."""
+        # gens a=1, b=2, y=3 (deg 0), x=4 (deg 1); d(x) = y + a*b.
+        dga = DGA.abstract(
+            gradings=[0, 0, 0, 1],
+            differential=[[], [], [], [[3], [1, 2]]],
+            ring=GroundRing.Z2, rot=0, num_components=1, names=['a', 'b', 'y', 'x'],
+        )
+        s = dga.simplify()
+        assert s.names == ['a', 'b']           # survivors
+        assert dga.check_d_squared() and s.check_d_squared()
+        # B's generators are renumbered a->1, b->2.
+        eps_both = Augmentation([1, 2], s, 0)  # a=1, b=1
+        assert s.pullback_augmentation(eps_both).data == [1, 2, 3]  # y forced to 1
+        eps_a = Augmentation([1], s, 0)        # a=1, b=0
+        assert s.pullback_augmentation(eps_a).data == [1]           # y forced to 0
+        eps_none = Augmentation([], s, 0)
+        assert s.pullback_augmentation(eps_none).data == []
+        # Every pulled-back augmentation is a genuine augmentation of the source.
+        srcset = {_aug_canon(a) for a in dga.augmentations()}
+        for e in (eps_both, eps_a, eps_none):
+            assert _aug_canon(s.pullback_augmentation(e)) in srcset
+
+    def test_pullback_lands_in_source_augmentations(self):
+        """Over Z/2 and prime Z/p: every augmentation of the simplified DGA
+        pulls back to a genuine augmentation of the source, the map is injective,
+        and (since the lost freedom is only on free degree-0 generators) the
+        existence of augmentations is preserved."""
+        cases = [
+            ('mK3_1', GroundRing.Z2), ('mK5_2.1', GroundRing.Z2),
+            ('K6_1', GroundRing.Z2),
+            ('mK3_1', GroundRing.Zn(3)), ('mK5_2.0', GroundRing.Zn(3)),
+            ('mK3_1', GroundRing.Zn(5)),
+        ]
+        for name, ring in cases:
+            A = Leg(name).dga(ring)
+            B = A.simplify()
+            srcset = {_aug_canon(a) for a in A.augmentations()}
+            pulled = [B.pullback_augmentation(a) for a in B.augmentations()]
+            canon = [_aug_canon(p) for p in pulled]
+            assert all(c in srcset for c in canon), name          # valid + subset
+            assert len(set(canon)) == len(canon), name            # injective
+            assert (len(srcset) > 0) == (len(canon) > 0), name     # existence
+
+    def test_inverse_is_restriction_to_survivors(self):
+        """Restricting a pulled-back augmentation to the surviving generators
+        recovers the original augmentation of B -- π is a section."""
+        for name, ring in [('mK3_1', GroundRing.Z2), ('mK3_1', GroundRing.Zn(3))]:
+            B = Leg(name).dga(ring).simplify()
+            smap = B._simplify_survivor_map
+            for aB in B.augmentations():
+                aP = B.pullback_augmentation(aB)
+                if isinstance(aP.data, list):
+                    restr = sorted(smap[g] for g in aP.data if g in smap)
+                    assert restr == sorted(aB.data)
+                else:
+                    restr = {smap[g]: v for g, v in aP.data.items()
+                             if isinstance(g, int) and g in smap and v}
+                    bnz = {g: v for g, v in aB.data.items()
+                           if isinstance(g, int) and v}
+                    assert restr == bnz
+
+    def test_count_relation_degree0_cancellations(self):
+        """|Aug(A)| = |Aug(B)| · |ring|^k, k = #cancelled pairs whose removed
+        source generator x has degree 0 (each donates a free ε(x))."""
+        for name, ring, modulus in [('mK3_1', GroundRing.Z2, 2),
+                                    ('mK3_1', GroundRing.Zn(3), 3),
+                                    ('mK3_1', GroundRing.Zn(5), 5)]:
+            A = Leg(name).dga(ring)
+            B = A.simplify()
+            # A degree-0 removed generator that is NOT a y-image (proj value) is
+            # an x; equivalently count removed degree-0 gens with empty proj.
+            k = sum(1 for g, poly in B._simplify_proj.items()
+                    if A.gradings[g - 1] == 0 and not poly)
+            assert len(A.augmentations()) == len(B.augmentations()) * modulus ** k
+
+    def test_requires_simplified_dga(self):
+        A = Leg('mK3_1').dga(GroundRing.Z2)
+        aug = A.augmentations()[0]
+        with pytest.raises(ValueError, match='produced by simplify'):
+            A.pullback_augmentation(aug)
+
+    def test_rejects_foreign_augmentation(self):
+        B = Leg('mK3_1').dga(GroundRing.Z2).simplify()
+        other = Leg('K6_1').dga(GroundRing.Z2)
+        foreign = other.augmentations()[0]
+        with pytest.raises(ValueError, match='does not belong'):
+            B.pullback_augmentation(foreign)
+
+
 # ---------------------------------------------------------------------------
 # Section 9d: DGA.simplify() atlas-wide invariance sweep (empirically bounded)
 # ---------------------------------------------------------------------------
