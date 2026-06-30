@@ -113,7 +113,7 @@ from collections import Counter
 from functools import cached_property, reduce
 from itertools import combinations, product
 from math import gcd
-from typing import Any, ClassVar, Dict, Iterable, List, Literal, Optional, Tuple, Union, cast, overload
+from typing import Any, ClassVar, Dict, Iterable, List, Literal, NamedTuple, Optional, Tuple, Union, cast, overload
 
 
 # ============================================================
@@ -199,24 +199,44 @@ DEFAULT_GROUND_RING: GroundRing = GroundRing.Z2
 # product of per-variable ranges over the free variables that survive linear
 # pre-reduction.
 #
-# Per-candidate cost differs by ring (~18 ns for Z/2 aug_q, ~1 µs for Z/n
-# eval_cond — and Z/3, Z/5, ... cost essentially the same per candidate since
-# the bottleneck is the number of generators/conditions, not the modulus value).
-# The default of 10**8 therefore corresponds to:
-#   Z/2  auto: ≈ 2 s    (2^27 free generators)
-#   Z/n  zn:   ≈ 2 min  (e.g. 3^17 ≈ 1.3×10^8 for Z/3)
+# Per-candidate cost is dominated by evaluating every grade-1 condition, so it
+# scales with the knot's condition count -- it is NOT a fixed few-ns constant.
+# Tiny knots run ~tens of ns/candidate, but in the regime that actually reaches
+# this limit (large knots, dozens-to-~100+ grade-0 generators) measured cost is
+# ~1.7 µs/candidate for Z/2 and ~2.5-7.7 µs/candidate for Z/n (Z/3, Z/5, ...
+# cost about the same per candidate -- the modulus value is not the bottleneck).
+# The default of 3*10**7 therefore corresponds, for a large knot, to roughly:
+#   Z/2  auto: ≈ 50 s
+#   Z/n  zn:   ≈ 1.5-4 min
+# i.e. a wall-clock budget of about 5 minutes worst-case.  (A single candidate
+# COUNT cap can't be uniformly tight across rings, since per-candidate cost
+# differs ~4x; this value targets ~5 min for the slower Z/n path.)
 #
 # Raise the limit or pass max_search=None to DGA.augmentations() if you need
-# results for knots with larger search spaces.
-DEFAULT_AUG_SEARCH_LIMIT: int = 10**8
+# results for knots with larger search spaces; or use DGA.one_aug to find a
+# single augmentation (or certify none) far faster than enumerating.
+DEFAULT_AUG_SEARCH_LIMIT: int = 3 * 10**7
 
 # Sentinel for the `max_search` default. Distinguishes "caller omitted
 # max_search" (resolve to the *current* module-level DEFAULT_AUG_SEARCH_LIMIT at
 # call time) from an explicit `max_search=None` (disable the limit). Binding
-# DEFAULT_AUG_SEARCH_LIMIT directly as the default value would freeze 10**8 into
-# the function object at definition time, so reassigning the module global after
-# import would have no effect; the sentinel reads the global on each call.
+# DEFAULT_AUG_SEARCH_LIMIT directly as the default value would freeze its value
+# into the function object at definition time, so reassigning the module global
+# after import would have no effect; the sentinel reads the global on each call.
 _USE_DEFAULT_AUG_LIMIT: Optional[int] = object()  # type: ignore[assignment]
+
+# Backtracking-node budget for DGA.one_aug, reusing the _USE_DEFAULT_AUG_LIMIT
+# sentinel (omitted -> resolve this global at call time; one_aug(max_nodes=None)
+# disables the cap).  This counts search-tree nodes -- one constraint-propagation
+# step each -- NOT static candidate evaluations like DEFAULT_AUG_SEARCH_LIMIT.
+# The two are different quantities: a backtracking search with strong propagation
+# visits far fewer nodes than the product bound it replaces, so the much larger
+# 10**8 candidate cap would be meaningless here (it would never trip in any
+# realistic wall-clock window).  Under fail-first propagation a *satisfiable*
+# mid-size instance resolves in well under 10**4 nodes, so 10**5 almost never
+# trips on a real diagram while still bounding a pathological (usually
+# unsatisfiable) blow-up.  This is a runaway-search guard, not a wall-clock SLA.
+DEFAULT_ONE_AUG_NODE_LIMIT: int = 10**5
 
 
 class AugSearchLimitError(RuntimeError):
@@ -231,6 +251,34 @@ class AugSearchLimitError(RuntimeError):
     The exception message states the computed size and the limit.
     Pass ``max_search=None`` to DGA.augmentations() to disable the check.
     """
+
+
+class _AugSystem(NamedTuple):
+    """The Z/n augmentation-search system for a DGA at a fixed grading_mod.
+
+    Built by DGA._augmentation_system and consumed by both the brute-force
+    aug_zn path inside DGA.augmentations() and the backtracking DGA.one_aug
+    search, so the two agree on variables, value ranges, and conditions.
+
+    Fields:
+      conditions   list of polynomial conditions, one per grade-1 generator;
+                   each is a list of (word, coeff) terms that must sum to 0
+                   mod n under any augmentation (words filtered to grade-0
+                   candidate letters).
+      var_ranges   dict var_key -> list of admissible values: range(n) for a
+                   grade-0 generator index; the units of Z/n (or a fixed value)
+                   for a ('lambda', c) key.
+      all_vars     ordered variable keys: grade-0 generators then ('lambda', c).
+      grade0_gens  the 1-indexed grade-0 generator keys (subset of all_vars).
+      lambda_keys  the ('lambda', c) keys (the remainder of all_vars).
+      units        the units of Z/n (admissible lambda / pivot-lambda values).
+    """
+    conditions: List[List[Tuple[tuple, int]]]
+    var_ranges: Dict[Any, List[int]]
+    all_vars: List[Any]
+    grade0_gens: List[int]
+    lambda_keys: List[Tuple[str, int]]
+    units: List[int]
 
 
 # ============================================================
@@ -1783,6 +1831,22 @@ class Leg:
         ring = GroundRing.Z2 if modulus == 2 else GroundRing.Zn(modulus)
         return self.dga(ring).augmentations(grading_mod=grading_mod, max_search=max_search)
 
+    def one_aug(
+        self,
+        grading_mod: int = 0,
+        modulus: int = 2,
+        simplify: bool = True,
+        max_nodes: Optional[int] = _USE_DEFAULT_AUG_LIMIT,
+    ) -> Optional['Augmentation']:
+        """
+        A single augmentation over Z/modulus, or None if there are none.
+        Delegates to self.dga(Z/modulus).one_aug(...); see that method for the
+        backtracking search, the simplify option, and max_nodes.
+        """
+        ring = GroundRing.Z2 if modulus == 2 else GroundRing.Zn(modulus)
+        return self.dga(ring).one_aug(grading_mod=grading_mod, simplify=simplify,
+                                      max_nodes=max_nodes)
+
     @staticmethod
     def _propagate_rulings(crossings_with_indices, sw: set, p: int,
                            verbose: bool = False, label: str = '') -> List:
@@ -2612,6 +2676,53 @@ class DGA:
             f'check_d_squared not yet implemented for {self.ring}'
         )
 
+    def _augmentation_system(self, zn_d, grading_mod: int, n: int,
+                             lv: Optional[Dict[int, int]]) -> _AugSystem:
+        """Build the Z/n augmentation-search system at this grading_mod.
+
+        zn_d is the differential in dict form (list of {word: coeff}); for Z/2
+        it must already be mod-2 reduced (one {word: 1} per surviving monomial).
+        lv optionally fixes some ('lambda', c) values (only used for n > 2).
+
+        Shared by augmentations()'s aug_zn brute force and one_aug's backtracking
+        search so they agree on variables, value ranges, and conditions. Pure
+        setup: no search, no caching, no max_search/max_nodes accounting.
+        See _AugSystem for the returned fields.
+        """
+        gr = self.gradings
+        num_comp = self.num_components
+
+        def is_grade0(x):
+            return x == 0 if grading_mod == 0 else x % grading_mod == 0
+
+        def is_grade1(x):
+            if grading_mod == 0: return x == 1
+            if grading_mod == 1: return True
+            return x % grading_mod == 1
+
+        grade0_gens = [i + 1 for i, x in enumerate(gr) if is_grade0(x)]
+        grade1_gens = [i + 1 for i, x in enumerate(gr) if is_grade1(x)]
+        grade0_set = set(grade0_gens)
+
+        units = [v for v in range(1, n) if gcd(v, n) == 1]
+        lambda_keys = [('lambda', c) for c in range(num_comp)]
+        var_ranges: Dict[Any, List[int]] = {g: list(range(n)) for g in grade0_gens}
+        for c in range(num_comp):
+            lk = ('lambda', c)
+            var_ranges[lk] = [lv[c]] if (lv is not None and c in lv) else units
+        all_vars = grade0_gens + lambda_keys
+
+        # Extract conditions from grade-1 differentials.
+        # Basepoint letters in a word are units of degree 0, so they always pass
+        # the grade-0 filter (only chord letters are checked).
+        conditions = [
+            [(w, coeff) for w, coeff in zn_d[g1 - 1].items()
+             if all(gi in grade0_set for gi in w if isinstance(gi, int))]
+            for g1 in grade1_gens
+        ]
+        return _AugSystem(conditions, var_ranges, all_vars,
+                          grade0_gens, lambda_keys, units)
+
     def augmentations(
         self,
         grading_mod: int = 0,
@@ -2714,41 +2825,14 @@ class DGA:
                         return False
                 return True
 
-            def aug_zn(zn_d, grading_mod, n, num_comp, lv_inner):
-                from math import gcd as _gcd
+            def aug_zn(zn_d, n, lv_inner):
                 # grading_mod == 0 implies rot == 0 here (enforced by the domain
                 # check above), so no reduction mod 2*rot is ever needed.
-                g_eff = gr[:]
-
-                def is_grade0(x):
-                    return x == 0 if grading_mod == 0 else x % grading_mod == 0
-
-                def is_grade1(x):
-                    if grading_mod == 0: return x == 1
-                    if grading_mod == 1: return True
-                    return x % grading_mod == 1
-
-                grade0_gens = [i + 1 for i, x in enumerate(g_eff) if is_grade0(x)]
-                grade1_gens = [i + 1 for i, x in enumerate(g_eff) if is_grade1(x)]
-                grade0_set = set(grade0_gens)
-
-                units = [v for v in range(1, n) if _gcd(v, n) == 1]
-                lambda_keys = [('lambda', c) for c in range(num_comp)]
-                var_ranges: Dict = {g: list(range(n)) for g in grade0_gens}
-                for c in range(num_comp):
-                    lk = ('lambda', c)
-                    var_ranges[lk] = [lv_inner[c]] if (lv_inner is not None and c in lv_inner) else units
-                all_vars = grade0_gens + lambda_keys
-                var_is_lambda = set(lambda_keys)
-
-                # Extract conditions from grade-1 differentials.
-                # Basepoint letters in a word are units of degree 0, so they
-                # always pass the grade-0 filter (only chord letters are checked).
-                conditions = [
-                    [(w, coeff) for w, coeff in zn_d[g1 - 1].items()
-                     if all(gi in grade0_set for gi in w if isinstance(gi, int))]
-                    for g1 in grade1_gens
-                ]
+                sysm = self._augmentation_system(zn_d, grading_mod, n, lv_inner)
+                conditions = sysm.conditions
+                var_ranges = sysm.var_ranges
+                all_vars = sysm.all_vars
+                var_is_lambda = set(sysm.lambda_keys)
 
                 def eval_cond(poly_terms, augm_dict):
                     total = 0
@@ -2890,7 +2974,7 @@ class DGA:
                      for poly in d]
                     if modulus == 2 else d
                 )
-                raw = aug_zn(d_zn, grading_mod, modulus, num_comp, lv)
+                raw = aug_zn(d_zn, modulus, lv)
             self._augmentations_cache[cache_key] = [
                 Augmentation(a, self, grading_mod) for a in raw
             ]
@@ -2907,6 +2991,220 @@ class DGA:
                 f"max_search={max_search:,}. Pass max_search=None to disable."
             )
         return self._augmentations_cache[cache_key]
+
+    def one_aug(
+        self,
+        grading_mod: int = 0,
+        simplify: bool = True,
+        max_nodes: Optional[int] = _USE_DEFAULT_AUG_LIMIT,
+    ) -> Optional['Augmentation']:
+        """
+        Return a single augmentation of this DGA over self.ring, or None if it
+        has none -- without enumerating all of them as augmentations() does.
+
+        Uses backtracking with constraint propagation and fail-first branching:
+        propagate the augmentation equations (the same Z/n system augmentations()
+        builds), fix one free variable, re-propagate, prune on conflict, recurse,
+        and stop at the first satisfying assignment. On large diagrams this can be
+        dramatically faster than augmentations(), which must build the full list.
+
+        grading_mod: as in augmentations() (0 = Z-graded, 1 = ungraded,
+        n >= 2 = Z/n-graded; requires grading_mod | 2*rot_c per component).
+
+        simplify (default True): first algebraically simplify the DGA
+        (self.simplify(), handle cancellation), search the smaller result, and
+        pull the augmentation back to self. Sound because simplify's projection
+        is existence-preserving (the simplified DGA has an augmentation iff self
+        does). An augmentation produced by this search vanishes on every
+        cancelled degree-0 generator. simplify=False searches self directly.
+
+        max_nodes: backtracking-node budget; raises AugSearchLimitError when
+        exceeded. Omitted resolves to the module global DEFAULT_ONE_AUG_NODE_LIMIT
+        at call time; pass None to disable. This counts search-tree nodes, NOT the
+        static candidate count that augmentations()'s max_search bounds, and is a
+        runaway-search guard rather than a wall-clock limit.
+
+        If augmentations() has already enumerated the set under this same
+        (grading_mod, lambda-convention) -- e.g. a prior augmentations() call, or
+        a prior one_aug() that recorded emptiness -- one_aug returns one of the
+        cached augmentations directly (or None if that set is empty), skipping
+        both the search and the simplify step. The cached convention is the
+        default-call one (knot lambda -> -1); a non-default augmentations(
+        lambda_values=...) cache does not match and is ignored.
+
+        Returns an Augmentation of self (any one -- not a canonical choice), or
+        None. The augmentation itself is not cached (a single-shot query), but a
+        None result -- which certifies no augmentation exists, since the search is
+        complete unless max_nodes raises -- IS recorded in augmentations()'s cache,
+        so a subsequent augmentations() call returns [] immediately (even when its
+        own brute force would exceed max_search). Not supported over Z[lambda].
+        """
+        if max_nodes is _USE_DEFAULT_AUG_LIMIT:
+            max_nodes = DEFAULT_ONE_AUG_NODE_LIMIT
+        if self.ring == GroundRing.ZLAMBDA:
+            raise NotImplementedError(
+                'Augmentations are not computed directly over Z[λ]. '
+                'Use leg.dga(GroundRing.Z2) or leg.dga(GroundRing.Zn(p)).'
+            )
+        _rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
+        if not all(_divisible(grading_mod, 2 * r) for r in _rots):
+            raise ValueError(
+                f"grading_mod={grading_mod} is out of domain for this diagram; "
+                f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
+            )
+
+        # Ground-ring modulus and λ-value choice, matching augmentations()'s
+        # default-call convention so a proven emptiness can be recorded for it.
+        n = 2 if self.ring == GroundRing.Z2 else self.ring.modulus
+        if n > 2 and self.num_components == 1:
+            lv: Optional[Dict[int, int]] = {0: n - 1}  # knot default: λ -> -1 mod n
+        else:
+            lv = None  # links search units; Z/2 has no λ tracking
+        lv_key = frozenset(lv.items()) if lv is not None else None
+
+        # Reuse an existing augmentations() enumeration under this convention:
+        # return any one (the first), or None if it was certified empty, without
+        # searching or simplifying. Both algorithm keys map to the same set.
+        for algo in ('auto', 'zn'):
+            cached = self._augmentations_cache.get((grading_mod, lv_key, algo))
+            if cached is not None:
+                return cached[0] if cached else None
+
+        def _record_empty():
+            # one_aug returns None only from a *complete* search (hitting max_nodes
+            # raises instead), so None certifies no augmentation exists. Record that
+            # in augmentations()'s cache under both algorithm keys, so a later
+            # augmentations() call returns [] at once -- even on a diagram whose
+            # brute force would exceed max_search.
+            for algo in ('auto', 'zn'):
+                self._augmentations_cache.setdefault((grading_mod, lv_key, algo), [])
+
+        if simplify:
+            B = self.simplify()
+            found = B.one_aug(grading_mod=grading_mod, simplify=False,
+                              max_nodes=max_nodes)
+            if found is None:
+                _record_empty()
+                return None
+            return B.pullback_augmentation(found)
+
+        # --- search self directly (simplify=False) ---
+        d = self.differential
+        zn_d = ([{k: 1 for k, v in Counter(tuple(m) for m in poly).items()
+                  if v % 2 == 1} for poly in d]
+                if self.ring == GroundRing.Z2 else d)
+
+        sysm = self._augmentation_system(zn_d, grading_mod, n, lv)
+        conditions = sysm.conditions
+        var_ranges = sysm.var_ranges
+        lambda_set = set(sysm.lambda_keys)
+        # Admissible values per λ key: a single fixed value for a knot (the λ→-1
+        # default, or a caller override), or all units for a link component. A
+        # λ pivoted by the linear solver to a unit OUTSIDE this set (e.g. a unit
+        # other than the knot default) is NOT a valid augmentation -- mirrors the
+        # forced-λ constraint augmentations() feeds into its presolve.
+        lambda_ranges = {lk: set(var_ranges[lk]) for lk in lambda_set}
+        is_prime = _is_prime(n)
+
+        def var_in_cond(v, cond) -> bool:
+            if isinstance(v, tuple):  # ('lambda', c): match basepoint letters of comp c
+                c = v[1]
+                return any(isinstance(letter, tuple) and letter[1] == c
+                           for word, _ in cond for letter in word)
+            return any(v in word for word, _ in cond)
+
+        def eval_cond(poly_terms, augm) -> int:
+            total = 0
+            for word, coeff in poly_terms:
+                term = coeff % n
+                for letter in word:
+                    term = (term * _eval_letter(letter, augm, n)) % n
+                total = (total + term) % n
+            return total
+
+        def default_value(v):
+            # Generators are 0 (augmentations are sparse); λ keys take the first
+            # admissible unit (closes the missing-λ KeyError in _eval_letter).
+            return var_ranges[v][0] if isinstance(v, tuple) else 0
+
+        def propagate(conds, live):
+            """(pivot_map, free_keys) or None on conflict.  Prime: Gaussian
+            pre-reduction (which also detects constant-term inconsistency).
+            Composite: substitution-only -- no linear solver (its modular inverse
+            needs a prime field) -- so just flag nonzero-constant conditions."""
+            if is_prime:
+                res = _iterative_presolve_zn(conds, live, n)
+                if res is None:
+                    return None
+                pivot_map, free_keys = res
+                # A fully-determined λ pivot must land in its admissible set
+                # (knot default / link units); prune early if not.
+                for lk in lambda_set:
+                    if lk in pivot_map:
+                        const, deps = pivot_map[lk]
+                        if not deps and const not in lambda_ranges[lk]:
+                            return None
+                return pivot_map, free_keys
+            for cond in conds:
+                if cond and all(word == () for word, _ in cond):
+                    if sum(c for _, c in cond) % n != 0:
+                        return None
+            return {}, list(live)
+
+        nodes = 0
+
+        def search(conds, live):
+            nonlocal nodes
+            nodes += 1
+            if max_nodes is not None and nodes > max_nodes:
+                raise AugSearchLimitError(
+                    f"one_aug exceeded max_nodes={max_nodes:,} backtracking nodes. "
+                    f"Pass max_nodes=None to disable, or raise it / "
+                    f"DEFAULT_ONE_AUG_NODE_LIMIT."
+                )
+            res = propagate(conds, live)
+            if res is None:
+                return None
+            pivot_map, free_keys = res
+            free_appearing = [v for v in free_keys if any(var_in_cond(v, c) for c in conds)]
+            if not free_appearing:
+                # Leaf: every remaining free variable is unconstrained by conds, so
+                # default it; then back-substitute the determined pivots.
+                assignment = {v: default_value(v) for v in free_keys}
+                for piv, (const, coeff_list) in pivot_map.items():
+                    val = const
+                    for neg_coeff, fk in coeff_list:
+                        val = (val + neg_coeff * assignment[fk]) % n
+                    assignment[piv] = val
+                if any(assignment[lk] not in lambda_ranges[lk]
+                       for lk in lambda_set if lk in assignment):
+                    return None
+                if all(eval_cond(c, assignment) == 0 for c in conds):
+                    return assignment
+                return None
+            # Fail-first: branch the variable in the most conditions; tie-break to
+            # the smallest remaining domain.
+            v = max(free_appearing,
+                    key=lambda w: (sum(var_in_cond(w, c) for c in conds),
+                                   -len(var_ranges[w])))
+            for val in var_ranges[v]:   # 0-first for generators; units for λ
+                child = search(_substitute_conds_zn(conds, {v: val}, n),
+                               [w for w in live if w != v])
+                if child is not None:
+                    child[v] = val
+                    return child
+            return None
+
+        found = search(conditions, list(sysm.all_vars))
+        if found is None:
+            _record_empty()
+            return None
+        if self.ring == GroundRing.Z2:
+            data: Any = sorted(g for g, v in found.items()
+                               if isinstance(g, int) and v % 2 == 1)
+        else:
+            data = dict(found)
+        return Augmentation(data, self, grading_mod)
 
     def _twisted_diff_f2(self, augmentation: 'Augmentation', n: int = 1) -> List[List[List[int]]]:
         """

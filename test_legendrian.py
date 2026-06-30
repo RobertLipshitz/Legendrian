@@ -19,7 +19,7 @@ import pytest
 from legendrian import (
     Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS, _rank_f2,
     _bilin_diff_mat_zp,
-    AugSearchLimitError, DEFAULT_AUG_SEARCH_LIMIT,
+    AugSearchLimitError, DEFAULT_AUG_SEARCH_LIMIT, DEFAULT_ONE_AUG_NODE_LIMIT,
     whitehead_double, twisted_2cable, two_copy, two_copy_shifted, split_augmentation,
 )
 from auxiliary_data.grid_atlas import GRID_ATLAS, minimize_generators
@@ -3475,6 +3475,308 @@ class TestAugReferenceBulk:
         ref  = _ref_augmentations_zn(dga3, grading_mod=gm)
         assert len(prod) == len(ref)
         assert {frozenset(a.data.items()) for a in prod} == {frozenset(d.items()) for d in ref}
+
+
+# ---------------------------------------------------------------------------
+# Section 17b: DGA.one_aug -- single augmentation via backtracking search
+# ---------------------------------------------------------------------------
+
+def _aug_satisfies_diff(dga, aug):
+    """True iff eps∘∂ = 0, i.e. aug is a genuine augmentation: every differential
+    polynomial vanishes mod n under aug.  Independent of augmentations() so it can
+    validate one_aug results on diagrams too large for augmentations() to list."""
+    n = dga.ring.modulus
+    data = aug.data
+    if isinstance(data, list):                       # Z/2: gens sent to 1
+        gen_val = lambda g: 1 if g in data else 0
+        lam_val = lambda c: 1
+    else:                                            # Z/p: dict incl ('lambda', c)
+        gen_val = lambda g: data.get(g, 0)
+        lam_val = lambda c: data[('lambda', c)]
+
+    def ev(letter):
+        if isinstance(letter, int):
+            return gen_val(letter)
+        _, c, k = letter
+        return pow(lam_val(c), k, n)
+
+    for poly in dga.differential:
+        items = poly.items() if isinstance(poly, dict) else [(tuple(m), 1) for m in poly]
+        total = 0
+        for word, coeff in items:
+            term = coeff % n
+            for letter in word:
+                term = (term * ev(letter)) % n
+            total = (total + term) % n
+        if total != 0:
+            return False
+    return True
+
+
+# A spread of atlas knots and links over Z/2 and Z/3, subsampled from the bulk
+# augmentation case lists (Z/3 uses the grade-0-capped lists so augmentations()
+# is enumerable for the membership comparison).
+_ONE_AUG_CASES = (
+    [(e[0], e[2]) for e in _KNOT_AUG_CASES[::6]] +
+    [(e[0], e[2]) for e in _LINK_AUG_CASES[::6]] +
+    [(e[1], e[2]) for e in _Z3_KNOT_AUG_CASES[::6]] +
+    [(e[1], e[2]) for e in _Z3_LINK_AUG_CASES[::6]]
+)
+_ONE_AUG_IDS = (
+    ['z2_' + i for i in _KNOT_AUG_IDS[::6]] +
+    ['z2_' + i for i in _LINK_AUG_IDS[::6]] +
+    ['z3_' + i for i in _Z3_KNOT_AUG_IDS[::6]] +
+    ['z3_' + i for i in _Z3_LINK_AUG_IDS[::6]]
+)
+
+
+class TestOneAug:
+    """DGA.one_aug returns one augmentation (or None), agreeing with the full
+    enumeration in augmentations() on existence and membership."""
+
+    @pytest.mark.parametrize('dga,gm', _ONE_AUG_CASES, ids=_ONE_AUG_IDS)
+    def test_existence_and_membership(self, dga, gm):
+        """Headline: one_aug exists iff augmentations() is nonempty, and when it
+        exists it is one of them.  Both simplify modes, Z/2 and Z/3."""
+        augs = dga.augmentations(grading_mod=gm)
+        is_z2 = dga.ring == GroundRing.Z2
+        canon = ({frozenset(a.data) for a in augs} if is_z2
+                 else {frozenset(a.data.items()) for a in augs})
+        for simplify in (True, False):
+            dga._augmentations_cache.clear()   # force the backtracking search,
+            oa = dga.one_aug(grading_mod=gm, simplify=simplify)  # not the read-back
+            assert (oa is not None) == bool(augs)
+            if oa is not None:
+                key = frozenset(oa.data) if is_z2 else frozenset(oa.data.items())
+                assert key in canon
+                assert _aug_satisfies_diff(dga, oa)
+
+    def test_validity_hand_case(self):
+        """eps∘∂ = 0 holds directly for one_aug on the trefoil, both rings."""
+        for ring in ('Z2', 'Z3'):
+            oa = Leg(TREFOIL).dga(ring).one_aug()
+            assert oa is not None
+            assert _aug_satisfies_diff(Leg(TREFOIL).dga(ring), oa)
+
+    @pytest.mark.parametrize('modulus', [4, 6])
+    def test_composite_n(self, modulus):
+        """Composite Z/n exercises the substitution-only propagate branch (no
+        Gaussian step).  Agrees with augmentations() on existence and membership."""
+        ring = GroundRing.Zn(modulus)
+        for braid in (TREFOIL, FIG_EIGHT):
+            dga = Leg(braid).dga(ring)
+            for gm in (0, 1):
+                if not _gm_ok(Leg(braid), gm):
+                    continue
+                try:
+                    augs = dga.augmentations(grading_mod=gm, max_search=2 * 10**6)
+                except AugSearchLimitError:
+                    continue   # too large to enumerate for a membership comparison
+                canon = {frozenset(a.data.items()) for a in augs}
+                for simplify in (True, False):
+                    dga._augmentations_cache.clear()   # force the search branch
+                    oa = dga.one_aug(grading_mod=gm, simplify=simplify)
+                    assert (oa is not None) == bool(augs)
+                    if oa is not None:
+                        assert frozenset(oa.data.items()) in canon
+                        assert _aug_satisfies_diff(dga, oa)
+
+    def test_no_augmentation(self):
+        """A DGA with a constant term d(c)=1 has no augmentation -> None."""
+        for ring in (GroundRing.Z2, GroundRing.Zn(3), GroundRing.Zn(4)):
+            dga = DGA.abstract(gradings=[1], differential=[{(): 1}],
+                               ring=ring, rot=0, num_components=1)
+            assert dga.augmentations() == []
+            for simplify in (True, False):
+                assert dga.one_aug(simplify=simplify) is None
+
+    def test_no_augmentation_geometric(self):
+        """A geometric diagram with empty augmentations() in some grading_mod."""
+        for braid in (TREFOIL, FIG_EIGHT):
+            leg = Leg(braid)
+            for ring in ('Z2', 'Z3'):
+                dga = leg.dga(ring)
+                for gm in (0, 1, 2):
+                    if not _gm_ok(leg, gm):
+                        continue
+                    if dga.augmentations(grading_mod=gm):
+                        continue
+                    # augmentations() empty here -> one_aug must agree
+                    assert dga.one_aug(grading_mod=gm, simplify=True) is None
+                    assert dga.one_aug(grading_mod=gm, simplify=False) is None
+
+    def test_pruning_win_real_diagram(self):
+        """mK6_1.0 over Z/3, ungraded: augmentations() blows the default search
+        limit, but one_aug finds a valid augmentation by pruning."""
+        dga = Leg('mK6_1.0').dga('Z3')
+        with pytest.raises(AugSearchLimitError):
+            dga.augmentations(grading_mod=1)
+        for simplify in (True, False):
+            oa = dga.one_aug(grading_mod=1, simplify=simplify)
+            assert oa is not None
+            assert _aug_satisfies_diff(dga, oa)
+
+    def test_pruning_with_forced_nonzero(self):
+        """A constructed DGA where the all-zero augmentation is INVALID (d(c)=1+a
+        forces eps(a) = -1), so the search must backtrack off its 0-first guess
+        rather than accept the first leaf."""
+        for ring, n in [(GroundRing.Z2, 2), (GroundRing.Zn(3), 3), (GroundRing.Zn(5), 5)]:
+            # gen1 = a (deg 0), gen2 = c (deg 1); d(a) = 0, d(c) = 1 + a
+            dga = DGA.abstract(gradings=[0, 1], differential=[{}, {(): 1, (1,): 1}],
+                               ring=ring, rot=0, num_components=1)
+            oa = dga.one_aug(simplify=False)
+            assert oa is not None
+            a_val = (1 if 1 in oa.data else 0) if isinstance(oa.data, list) else oa.data[1]
+            assert a_val == n - 1                     # eps(a) = -1 mod n
+            assert _aug_satisfies_diff(dga, oa)
+
+    def test_unconstrained_lambda(self):
+        """Regression: a 2-component DGA whose conditions mention no basepoint
+        leaves both lambda_c unconstrained.  one_aug must default them to units
+        (not omit them -> _eval_letter KeyError), and land in augmentations()."""
+        dga = DGA.abstract(gradings=[0, 1], differential=[{}, {(1,): 1}],
+                           ring=GroundRing.Zn(3), rot=(0, 0), num_components=2)
+        augs = dga.augmentations()
+        canon = {frozenset(a.data.items()) for a in augs}
+        for simplify in (True, False):
+            dga._augmentations_cache.clear()   # exercise the search's λ-defaulter,
+            oa = dga.one_aug(simplify=simplify)  # not the cache read-back
+            assert oa is not None
+            assert ('lambda', 0) in oa.data and ('lambda', 1) in oa.data
+            assert oa.data[('lambda', 0)] in (1, 2) and oa.data[('lambda', 1)] in (1, 2)
+            assert frozenset(oa.data.items()) in canon
+
+    def test_respects_knot_lambda_convention(self):
+        """augmentations() pins a knot's λ to its default (−1); one_aug must use
+        the same convention.  A constructed DGA whose equation linearly forces λ
+        to a DIFFERENT unit therefore has no augmentation under the convention --
+        one_aug must return None, not an off-convention λ.  (For a genuine knot
+        the equations force λ=−1 anyway, so this only bites on abstract DGAs, but
+        it keeps one_aug consistent with augmentations() on them.)"""
+        # d(c) = λ_0 + 2 over Z/5 forces λ_0 = 3, but the knot default is 4.
+        dga = DGA.abstract(gradings=[0, 1], differential=[{}, {(('lambda', 0, 1),): 1, (): 2}],
+                           ring=GroundRing.Zn(5), rot=0, num_components=1)
+        assert dga.augmentations() == []
+        for simplify in (True, False):
+            assert dga.one_aug(simplify=simplify) is None
+        # d(c) = λ_0 + 1 forces λ_0 = 4 = the default -> augmentation exists.
+        dga2 = DGA.abstract(gradings=[0, 1], differential=[{}, {(('lambda', 0, 1),): 1, (): 1}],
+                            ring=GroundRing.Zn(5), rot=0, num_components=1)
+        oa = dga2.one_aug(simplify=False)
+        assert oa is not None and oa.data[('lambda', 0)] == 4
+        assert frozenset(oa.data.items()) in {frozenset(a.data.items()) for a in dga2.augmentations()}
+
+    def test_budget_guard(self):
+        """max_nodes raises AugSearchLimitError when exceeded; None disables it."""
+        dga = Leg('mK6_1.0').dga('Z3')
+        with pytest.raises(AugSearchLimitError):
+            dga.one_aug(grading_mod=1, simplify=False, max_nodes=1)
+        # No cap -> succeeds (the diagram does have an augmentation).
+        assert dga.one_aug(grading_mod=1, simplify=False, max_nodes=None) is not None
+
+    def test_default_node_limit_used_when_omitted(self):
+        """Omitting max_nodes uses DEFAULT_ONE_AUG_NODE_LIMIT (a generous guard):
+        a tiny diagram resolves well within it."""
+        assert DEFAULT_ONE_AUG_NODE_LIMIT >= 10**4
+        assert Leg(TREFOIL).dga('Z3').one_aug() is not None
+
+    @staticmethod
+    def _unsat_nonlinear_dga(K=6):
+        """A DGA with no augmentation that linear presolve CANNOT prune: d(c1)=1+P,
+        d(c2)=2+P with P = a_1...a_K over Z/3 (1=2 mod 3 is impossible).  The space
+        is 3^K, so brute force must enumerate, but the conditions are nonlinear."""
+        gens = [0] * K + [1, 1]
+        prod = tuple(range(1, K + 1))
+        diff = [{} for _ in range(K)] + [{(): 1, prod: 1}, {(): 2, prod: 1}]
+        return DGA.abstract(gradings=gens, differential=diff,
+                            ring=GroundRing.Zn(3), rot=0, num_components=1)
+
+    def test_none_caches_emptiness(self):
+        """one_aug returning None certifies no augmentation exists and records []
+        in augmentations()'s cache, so a later augmentations() returns []."""
+        for simplify in (True, False):
+            dga = self._unsat_nonlinear_dga()
+            assert dga.one_aug(simplify=simplify) is None
+            assert dga.augmentations() == []
+
+    def test_certifies_empty_where_brute_force_would_raise(self):
+        """one_aug certifies emptiness even when augmentations()'s own brute force
+        would exceed max_search; the cached [] then lets it return without raising."""
+        # Without one_aug first, a tight max_search raises (nonlinear -> no presolve cut).
+        fresh = self._unsat_nonlinear_dga()
+        with pytest.raises(AugSearchLimitError):
+            fresh.augmentations(max_search=1)
+        # one_aug certifies empty, caches [], and now even the tight limit returns [].
+        dga = self._unsat_nonlinear_dga()
+        assert dga.one_aug(simplify=False) is None
+        assert dga.augmentations(max_search=1) == []
+
+    def test_found_does_not_cache(self):
+        """When one_aug finds an augmentation it must NOT poison the augmentations
+        cache with a partial result -- augmentations() still returns the full set."""
+        expected = len(Leg(TREFOIL).dga('Z3').augmentations())   # fresh, full set
+        assert expected > 1
+        dga = Leg(TREFOIL).dga('Z3')
+        assert dga.one_aug(simplify=False) is not None
+        assert len(dga.augmentations()) == expected   # full set, not a cached singleton/empty
+
+    def test_reuses_cached_augmentations(self):
+        """When augmentations() has already enumerated the set, one_aug returns
+        one of those directly -- nonempty (a) and empty (b) -- without searching."""
+        # (a) nonempty: returns a member of the cached set.
+        dga = Leg(TREFOIL).dga('Z3')
+        augs = dga.augmentations()
+        assert len(augs) > 1
+        oa = dga.one_aug(simplify=False)
+        assert oa is not None
+        assert frozenset(oa.data.items()) in {frozenset(a.data.items()) for a in augs}
+        # It genuinely reads the cache: overwrite the cached list with a sentinel
+        # under one_aug's key (knot λ→−1 = 2 mod 3) and get that object back.
+        sentinel = Augmentation({1: 0, ('lambda', 0): 2}, dga, 0)
+        dga._augmentations_cache[(0, frozenset({(0, 2)}), 'auto')] = [sentinel]
+        assert dga.one_aug(simplify=False) is sentinel
+        # (b) empty: a cached [] yields None without searching or simplifying.
+        empty = self._unsat_nonlinear_dga()
+        assert empty.augmentations() == []
+        for simplify in (True, False):
+            assert empty.one_aug(simplify=simplify) is None
+
+    def test_determinism(self):
+        """Two calls return equal augmentation data (deterministic search)."""
+        for ring in ('Z2', 'Z3'):
+            dga = Leg(FIG_EIGHT).dga(ring)
+            a = dga.one_aug(grading_mod=1, simplify=False)
+            b = dga.one_aug(grading_mod=1, simplify=False)
+            assert a is not None and b is not None
+            assert a.data == b.data
+
+    def test_simplify_default_is_true(self):
+        """one_aug() defaults to simplify=True; both branches give valid augs."""
+        dga = Leg(FIG_EIGHT).dga('Z3')
+        oa_default = dga.one_aug()
+        oa_true = dga.one_aug(simplify=True)
+        oa_false = dga.one_aug(simplify=False)
+        assert oa_default is not None and oa_true is not None and oa_false is not None
+        assert _aug_satisfies_diff(dga, oa_default)
+        assert _aug_satisfies_diff(dga, oa_false)
+        # default matches simplify=True
+        assert oa_default.data == oa_true.data
+
+    def test_domain_guards(self):
+        """Z[λ] -> NotImplementedError; grading_mod ∤ 2*rot -> ValueError."""
+        with pytest.raises(NotImplementedError):
+            Leg(TREFOIL).dga('Zlambda').one_aug()
+        # rot = 1 -> 2*rot = 2; grading_mod = 3 does not divide 2.
+        dga = DGA.abstract(gradings=[0], differential=[{}],
+                           ring=GroundRing.Zn(3), rot=1, num_components=1)
+        with pytest.raises(ValueError):
+            dga.one_aug(grading_mod=3)
+
+    def test_leg_shorthand(self):
+        """Leg.one_aug delegates to the DGA method."""
+        oa = Leg(TREFOIL).one_aug(modulus=3)
+        assert oa is not None
+        assert _aug_satisfies_diff(Leg(TREFOIL).dga('Z3'), oa)
 
 
 # ---------------------------------------------------------------------------

@@ -9,7 +9,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (3093 tests) |
+| `test_legendrian.py` | Test suite (3181 tests) |
 | `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
@@ -31,6 +31,10 @@ print(k.tb, k.rot)        # 1, 0
 d = k.dga()
 for aug in d.augmentations():
     print(aug.lin_hom)    # {grading: dimension}
+
+# Just one augmentation (or None), without enumerating all of them --
+# fast even on diagrams too large for augmentations()
+eps = d.one_aug()
 
 # DGA over Z[λ]
 d2 = k.dga('Zlambda')
@@ -131,6 +135,7 @@ The optional `maslov` parameter is a list of integers, one per link component (o
 | `grading` | `List[int]` | Maslov grading of generators |
 | `dga(ring=None)` | `DGA` | DGA over `ring`; defaults to `DEFAULT_GROUND_RING` (Z/2). Cached per ring. |
 | `augmentations(grading_mod, modulus, max_search)` | `List[Augmentation]` | Shorthand for `dga(Z/modulus).augmentations(grading_mod)`. All rings supported for links; Z/2 and Z/n require `grading_mod \| 2·rot_c`. `max_search` forwarded to `DGA.augmentations` (see its search-limit note). |
+| `one_aug(grading_mod, modulus, simplify, max_nodes)` | `Optional[Augmentation]` | Shorthand for `dga(Z/modulus).one_aug(…)`: a single augmentation (or `None`), found by backtracking without enumerating all of them. See `DGA.one_aug`. |
 | `all_lin_hom(grading_mod, modulus, as_str, max_search)` | `List[Dict[int,int]]` or `List[str]` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Links over Z/2 require same grading condition. `max_search` forwarded to `DGA.all_lin_hom`. |
 | `rulings(grading_mod)` | `List[List[int]]` | All graded rulings; cached per `grading_mod` |
 | `ruling_invariant(grading_mod=0)` | `Dict[int, int]` | Ruling polynomial; requires `grading_mod \| 2·rot_c` for each component (`grading_mod=0` needs `rot_c=0`; `grading_mod=1,2` always valid) |
@@ -162,6 +167,7 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 |--------|-------------|
 | `differential` | Differential; format depends on ring. Lazy, cached. Supported for links over all rings. For Z/2, a list of list-of-monomials. For Z[λ] and Z/n, a list of `{word: coeff}` dicts, where `word` is a tuple of letters, each either a chord (`int`) or a basepoint power `('lambda', c, k)` meaning `t_c^k` at that position (`c` = 0-indexed component; fully noncommutative — basepoints don't commute with chords or with each other, only adjacent same-component powers merge). Z/n integer coefficients are reduced mod n; the λ_c letters remain symbolic. |
 | `augmentations(grading_mod, lambda_values, algorithm, max_search)` | All augmentations; cached by `(grading_mod, lambda_values, algorithm)`. For Z/n (n>2): default sends λ→−1 for knots; for links, searches over all units (Z/n)^× per component. Override via `lambda_values={comp: val, …}`. Each returned `Augmentation.data` includes `('lambda', c)` keys for Z/n links. See the search-limit note below for `max_search`. |
+| `one_aug(grading_mod=0, simplify=True, max_nodes=…)` | A *single* `Augmentation`, or `None` if there are none — without enumerating all of them. Backtracking search with constraint propagation and fail-first branching; stops at the first augmentation found. On large diagrams this is dramatically faster than `augmentations()` and succeeds where it would raise `AugSearchLimitError`. `simplify=True` (default) searches `self.simplify()` and lifts the result back via `pullback_augmentation` (existence-preserving). `max_nodes` is a backtracking-node budget (see the search-limit note). Reuses the `augmentations()` cache in both directions (returns a cached augmentation if the set is already enumerated; records proven emptiness as `[]`); the search result itself is not separately cached. Not supported over Z[λ]. |
 | `all_lin_hom(grading_mod, as_str, max_search)` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Cached. `max_search` is forwarded to `augmentations` (see the search-limit note below). |
 | `lin_hom_reps(grading_mod)` | `(poly, representative_augmentation)` pairs, one per distinct polynomial. |
 | `lin_hom(aug0, aug1=None, grading_mod=0, as_str=False)` | Poincaré-Chekanov polynomial for `aug0` alone (`aug1` omitted — the diagonal, same value as `aug0.lin_hom`) or, when `aug1` is given, the bilinearized polynomial for the ordered pair (Bourgeois–Chantraine). Both must be `grading_mod`-graded augmentations of this DGA. |
@@ -176,7 +182,9 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 
 The `grading_mod` parameter controls grading: `0` = Z-graded, `1` = ungraded, `n ≥ 2` = Z/n-graded.
 
-**Search limit.** Computing augmentations is a brute-force search after linear pre-reduction. To keep wall-clock time bounded, `augmentations` (and `all_lin_hom`, which forwards to it) caps the post-reduction search-space size at `max_search`, raising `AugSearchLimitError` *before* doing the work when it would be exceeded. When omitted, `max_search` resolves to the module global `DEFAULT_AUG_SEARCH_LIMIT` (`10**8`, ≈ a few seconds for Z/2; reassign it to change the default everywhere). Pass `max_search=None` to disable the cap and push a large diagram through (this can take minutes or much longer — often worth running `DGA.simplify()` first to shrink the search).
+**Search limit.** Computing augmentations is a brute-force search after linear pre-reduction. To keep wall-clock time bounded, `augmentations` (and `all_lin_hom`, which forwards to it) caps the post-reduction search-space size at `max_search`, raising `AugSearchLimitError` *before* doing the work when it would be exceeded. When omitted, `max_search` resolves to the module global `DEFAULT_AUG_SEARCH_LIMIT` (`3*10**7`; reassign it to change the default everywhere). That value targets a worst-case wall time of roughly 5 minutes: per-candidate cost grows with the knot's condition count, reaching ~1.7 µs (Z/2) to ~7.7 µs (Z/n) for large knots, so a candidate *count* cap maps to very different wall times across rings — `3*10**7` keeps the slower Z/n path under ~5 min. Pass `max_search=None` to disable the cap and push a large diagram through (this can take minutes or much longer — often worth running `DGA.simplify()` first to shrink the search).
+
+If you only need *one* augmentation (e.g. to decide whether any exist), prefer `DGA.one_aug` / `Leg.one_aug`: it backtracks to the first augmentation — or certifies there are none — instead of enumerating, often thousands of times faster, and routinely succeeds on diagrams where `augmentations()` would exceed `max_search`. Its budget is a separate node count, `max_nodes` (a backtracking-search-tree guard, *not* the static candidate count `max_search` bounds), defaulting to the module global `DEFAULT_ONE_AUG_NODE_LIMIT` (`10**5`); pass `max_nodes=None` to disable it. `one_aug` shares the `augmentations()` cache in both directions: if the set is already enumerated it returns one of those (or `None`) without searching, and when it certifies emptiness it records `[]` so a later `augmentations()` call returns `[]` at once — even when that call's own brute force could not have finished.
 
 ### `Augmentation`
 
