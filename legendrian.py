@@ -3352,32 +3352,26 @@ class DGA:
         terms still land in the correct ℤ/n grade.
         """
         gr = self.gradings
+        n = grading_mod
 
-        if grading_mod == 0:
-            gs = self._gens_spaces
-            max_g = max(gr)
-            result: Dict[int, int] = {}
-            if self.ring == GroundRing.Z2:
+        if self.ring == GroundRing.Z2:
+            if n == 0:
+                gs = self._gens_spaces
+                max_g = max(gr)
                 ld = self._bilin_diff_f2(aug0, aug1)
+                result: Dict[int, int] = {}
                 for k in range(1, len(gs) + 1):
                     dim = self._dim_homology_z2(k, ld)
                     if dim:
                         result[max_g - k + 1] = dim
-            else:
-                for k in range(1, len(gs) + 1):
-                    dim = self._dim_homology_zn(k, aug0, aug1)
-                    if dim:
-                        result[max_g - k + 1] = dim
-            return result
+                return result
 
-        n = grading_mod
-        # Group 1-indexed generators by grade mod n.
-        from collections import defaultdict
-        spaces: Dict[int, List[int]] = defaultdict(list)
-        for i, g in enumerate(gr):
-            spaces[g % n].append(i + 1)
+            # Group 1-indexed generators by grade mod n.
+            from collections import defaultdict
+            spaces: Dict[int, List[int]] = defaultdict(list)
+            for i, g in enumerate(gr):
+                spaces[g % n].append(i + 1)
 
-        if self.ring == GroundRing.Z2:
             ld = self._bilin_diff_f2(aug0, aug1)
             ld_out = {i + 1: frozenset(x for m in poly for x in m)
                       for i, poly in enumerate(ld)}
@@ -3390,18 +3384,43 @@ class DGA:
                     result[j] = dim
             return result
 
+        # Z/n: one loop shared by grading_mod=0 and grading_mod>=1 -- grading_mod=0
+        # keys spaces by literal grade (no wraparound, contiguous over the full
+        # [min_g, max_g] range so interior gaps still appear as empty spaces);
+        # grading_mod=n wraps keys mod n. A neighbor grade absent from spaces
+        # (out of range, or an empty gap) contributes an empty domain/range to
+        # _bilin_diff_mat_zp, whose rank is 0 -- this is what the old
+        # grading_mod=0 code's boundary-cased top/bottom grades amounted to.
+        if n == 0:
+            max_g, min_g = max(gr), min(gr)
+            spaces = {g: [] for g in range(min_g, max_g + 1)}
+            for i, g in enumerate(gr):
+                spaces[g].append(i + 1)
+
+            def grade_key(g: int) -> int:
+                return g
         else:
-            zn_d = self.differential
-            aug0_dict, aug1_dict = aug0.data, aug1.data
-            p = self.ring.modulus
-            result = {}
-            for j in list(spaces):
-                mat_out = _bilin_diff_mat_zp(spaces[j % n], spaces[(j - 1) % n], zn_d, aug0_dict, aug1_dict, p)
-                mat_in  = _bilin_diff_mat_zp(spaces[(j + 1) % n], spaces[j % n], zn_d, aug0_dict, aug1_dict, p)
-                dim = (len(spaces[j]) - _rank_zn(mat_out, p) - _rank_zn(mat_in, p))
-                if dim:
-                    result[j] = dim
-            return result
+            from collections import defaultdict
+            spaces = defaultdict(list)
+            for i, g in enumerate(gr):
+                spaces[g % n].append(i + 1)
+
+            def grade_key(g: int) -> int:
+                return g % n
+
+        zn_d = self.differential
+        aug0_dict, aug1_dict = aug0.data, aug1.data
+        p = self.ring.modulus
+        result = {}
+        for j in list(spaces):
+            mat_out = _bilin_diff_mat_zp(spaces[j], spaces.get(grade_key(j - 1), []),
+                                          zn_d, aug0_dict, aug1_dict, p)
+            mat_in  = _bilin_diff_mat_zp(spaces.get(grade_key(j + 1), []), spaces[j],
+                                          zn_d, aug0_dict, aug1_dict, p)
+            dim = (len(spaces[j]) - _rank_zn(mat_out, p) - _rank_zn(mat_in, p))
+            if dim:
+                result[j] = dim
+        return result
 
     def lin_hom_summary(self, format: bool = False):
         """
