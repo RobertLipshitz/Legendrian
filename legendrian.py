@@ -110,9 +110,10 @@ __version__ = "0.3.0"
 
 import re
 from collections import Counter
+from fractions import Fraction
 from functools import cached_property, reduce
 from itertools import combinations, product
-from math import gcd
+from math import gcd, inf
 from typing import Any, ClassVar, Dict, Iterable, List, Literal, NamedTuple, Optional, Tuple, Union, cast, overload
 
 
@@ -261,15 +262,17 @@ class _AugSystem(NamedTuple):
     search, so the two agree on variables, value ranges, and conditions.
 
     Fields:
-      conditions   list of polynomial conditions, one per grade-1 generator;
-                   each is a list of (word, coeff) terms that must sum to 0
-                   mod n under any augmentation (words filtered to grade-0
-                   candidate letters).
+      conditions   list of polynomial conditions, one per grade-1 generator
+                   (same order as grade1_gens); each is a list of (word, coeff)
+                   terms that must sum to 0 mod n under any augmentation
+                   (words filtered to grade-0 candidate letters).
       var_ranges   dict var_key -> list of admissible values: range(n) for a
                    grade-0 generator index; the units of Z/n (or a fixed value)
                    for a ('lambda', c) key.
       all_vars     ordered variable keys: grade-0 generators then ('lambda', c).
       grade0_gens  the 1-indexed grade-0 generator keys (subset of all_vars).
+      grade1_gens  the 1-indexed grade-1 generator keys, in the same order as
+                   conditions (conditions[i] is grade1_gens[i]'s equation).
       lambda_keys  the ('lambda', c) keys (the remainder of all_vars).
       units        the units of Z/n (admissible lambda / pivot-lambda values).
     """
@@ -277,6 +280,7 @@ class _AugSystem(NamedTuple):
     var_ranges: Dict[Any, List[int]]
     all_vars: List[Any]
     grade0_gens: List[int]
+    grade1_gens: List[int]
     lambda_keys: List[Tuple[str, int]]
     units: List[int]
 
@@ -355,6 +359,245 @@ def _rank_zn(mat, n) -> int:
         return 0
     _, pivots = _rref_zn(mat, n)
     return len(pivots)
+
+
+# --- Integer linear algebra (Smith normal form) -- used by DGA.bilin_hom_z ---
+#
+# Unlike the Z/p code above, homology over Z can have torsion, so rank alone
+# isn't enough: we need the full Smith normal form U*A*V = D (D diagonal,
+# d_1 | d_2 | ... | d_r, U and V unimodular) to read off free ranks (zero
+# diagonal entries) and torsion (diagonal entries > 1).
+
+def _select_pivot(mat: List[List[int]], U: List[List[int]], V: List[List[int]], k: int) -> bool:
+    """Find the smallest-|value| nonzero entry in mat[k:,k:] and swap it to
+    (k,k) via row/column swaps (mirrored onto U/V). Returns False (no-op) iff
+    mat[k:,k:] is entirely zero."""
+    nrows, ncols = len(mat), len(mat[0]) if mat else 0
+    best = None
+    for i in range(k, nrows):
+        for j in range(k, ncols):
+            v = mat[i][j]
+            if v != 0 and (best is None or abs(v) < abs(best[0])):
+                best = (v, i, j)
+    if best is None:
+        return False
+    _, bi, bj = best
+    if bi != k:
+        mat[k], mat[bi] = mat[bi], mat[k]
+        U[k], U[bi] = U[bi], U[k]
+    if bj != k:
+        for row in mat:
+            row[k], row[bj] = row[bj], row[k]
+        for row in V:
+            row[k], row[bj] = row[bj], row[k]
+    return True
+
+
+def _clear_column(mat: List[List[int]], U: List[List[int]], k: int) -> bool:
+    """Zero mat[i][k] for i>k, mirrored onto U -- via *multi-way* reduction:
+    repeatedly find whichever row in k..end currently has the smallest
+    nonzero |entry| at column k, swap it to row k, and reduce every other row
+    against it by floor division. This matters for more than just efficiency:
+    reducing everything against a single fixed row k (even via a correct
+    extended-gcd combine) lets already-inflated entries elsewhere in row k
+    propagate into every other row every time this is called, and since
+    _clear_row's column operations touch every row too, that inflation
+    compounds across pivot steps into doubly-exponential blowup (confirmed
+    empirically -- 30x30 dense integer input took 10+ seconds and had
+    100+ digit entries with a fixed-row reduction; this multi-way version
+    handles 100x100 in under 2 seconds). Always reducing against the
+    *current* smallest keeps every row close to the scale of the smallest
+    surviving value, the same reason the Euclidean algorithm's remainders
+    stay small. Returns whether any row was combined."""
+    changed = False
+    while True:
+        idxs = [i for i in range(k, len(mat)) if mat[i][k] != 0]
+        if len(idxs) <= 1:
+            break
+        best = min(idxs, key=lambda i: abs(mat[i][k]))
+        if best != k:
+            mat[k], mat[best] = mat[best], mat[k]
+            U[k], U[best] = U[best], U[k]
+        for i in idxs:
+            if i == k:
+                continue
+            factor = mat[i][k] // mat[k][k]
+            if factor:
+                mat[i] = [bi - factor * ai for ai, bi in zip(mat[k], mat[i])]
+                U[i] = [bi - factor * ai for ai, bi in zip(U[k], U[i])]
+        changed = True
+    return changed
+
+
+def _clear_row(mat: List[List[int]], V: List[List[int]], k: int) -> bool:
+    """Zero mat[k][j] for j>k, mirrored onto V -- the column analogue of
+    _clear_column (see its docstring for why multi-way reduction against the
+    current smallest entry, not a fixed column, is essential to avoid
+    coefficient blowup). Returns whether any column was combined."""
+    changed = False
+    ncols = len(mat[0]) if mat else 0
+    while True:
+        idxs = [j for j in range(k, ncols) if mat[k][j] != 0]
+        if len(idxs) <= 1:
+            break
+        best = min(idxs, key=lambda j: abs(mat[k][j]))
+        if best != k:
+            for row in mat:
+                row[k], row[best] = row[best], row[k]
+            for row in V:
+                row[k], row[best] = row[best], row[k]
+        for j in idxs:
+            if j == k:
+                continue
+            factor = mat[k][j] // mat[k][k]
+            if factor:
+                for row in mat:
+                    row[j] -= factor * row[k]
+                for row in V:
+                    row[j] -= factor * row[k]
+        changed = True
+    return changed
+
+
+def _smith_normal_form(A: List[List[int]]) -> Tuple[List[List[int]], List[List[int]], List[List[int]]]:
+    """Exact integer Smith normal form: returns (D, U, V) with U*A*V = D,
+    U (len(A) x len(A)) and V (ncols x ncols) unimodular (det = +-1), D
+    diagonal with d_1 | d_2 | ... | d_r (r = rank), all other entries 0.
+
+    At each step k: _select_pivot finds the globally-smallest nonzero entry in
+    the remaining submatrix and swaps it to (k,k); _clear_column/_clear_row
+    then zero out the rest of column/row k via multi-way row/column reduction
+    (repeated, since clearing the row can reintroduce nonzeros below the
+    pivot -- see _clear_column's docstring for why multi-way, not a fixed
+    pivot row/column, is needed to keep entries from blowing up). That alone
+    gives *a* diagonalization, but not one where each diagonal entry divides
+    the next -- if some remaining entry mat[i][j] (i,j>k) isn't divisible by
+    the pivot, adding row i into row k and re-clearing injects that entry
+    into the pivot position, strictly shrinking |pivot| via gcd; this is the
+    divisibility-chain fixup, repeated until the pivot divides everything
+    left in the submatrix.
+    """
+    nrows = len(A)
+    ncols = len(A[0]) if nrows else 0
+    mat = [row[:] for row in A]
+    U = [[1 if i == j else 0 for j in range(nrows)] for i in range(nrows)]
+    V = [[1 if i == j else 0 for j in range(ncols)] for i in range(ncols)]
+
+    r = min(nrows, ncols)
+    k = 0
+    while k < r:
+        if not _select_pivot(mat, U, V, k):
+            break
+        while True:
+            c1 = _clear_column(mat, U, k)
+            c2 = _clear_row(mat, V, k)
+            if not c1 and not c2:
+                break
+
+        while True:
+            bad = next(((i, j) for i in range(k + 1, nrows) for j in range(k + 1, ncols)
+                        if mat[i][j] % mat[k][k] != 0), None)
+            if bad is None:
+                break
+            bi, _ = bad
+            for c in range(ncols):
+                mat[k][c] += mat[bi][c]
+            for c in range(nrows):
+                U[k][c] += U[bi][c]
+            while True:
+                c1 = _clear_column(mat, U, k)
+                c2 = _clear_row(mat, V, k)
+                if not c1 and not c2:
+                    break
+
+        if mat[k][k] < 0:
+            mat[k] = [-x for x in mat[k]]
+            U[k] = [-x for x in U[k]]
+        k += 1
+
+    return mat, U, V
+
+
+def _int_rank(A: List[List[int]]) -> int:
+    """Rank of an integer matrix via Smith normal form (# nonzero invariant
+    factors) -- the Z analogue of _rank_zn."""
+    if not A or not A[0]:
+        return 0
+    D, _, _ = _smith_normal_form(A)
+    r = min(len(D), len(D[0]))
+    return sum(1 for i in range(r) if D[i][i] != 0)
+
+
+def _int_kernel_basis(A: List[List[int]], ncols: Optional[int] = None) -> List[List[int]]:
+    """Z-basis of the saturated lattice ker(A) subset Z^ncols, as a list of
+    integer vectors (each of length ncols = number of columns of A). Given
+    U*A*V = D, A*v = 0 iff D*(V^{-1}*v) = 0, which holds exactly at the
+    zero-diagonal positions of D (including every column beyond D's diagonal,
+    when A has more columns than rows) -- so the kernel is spanned by V's
+    columns at those positions.
+
+    ncols: the domain dimension, i.e. the number of columns of A. Inferred
+    from len(A[0]) when omitted -- but a list of *zero rows* carries no width
+    information at all (A = [] looks the same regardless of the intended
+    domain size), so callers that might pass such an A (a map into an empty
+    codomain, e.g. the bilin_hom_z_gens top grading with nothing above it)
+    must pass ncols explicitly, or this silently returns an empty basis for a
+    nonempty domain."""
+    if ncols is None:
+        ncols = len(A[0]) if A else 0
+    if not A:
+        return [[1 if i == j else 0 for i in range(ncols)] for j in range(ncols)]
+    D, _, V = _smith_normal_form(A)
+    nrows = len(A)
+    r = min(nrows, ncols)
+    zero_cols = [i for i in range(r) if D[i][i] == 0] + list(range(r, ncols))
+    return [[V[row][i] for row in range(ncols)] for i in zero_cols]
+
+
+def _int_solve_in_basis(K: List[List[int]], cols: List[List[int]]) -> List[List[int]]:
+    """Given a lattice basis K (m vectors, each of length n, assumed saturated
+    -- e.g. from _int_kernel_basis) and vectors `cols` (each of length n)
+    already known to lie in span_Z(K), return each vector's integer
+    coordinates in the K-basis (length-m lists).
+
+    Writes K as an n x m matrix and takes its Smith normal form U*K_mat*V = D;
+    since K is saturated, D = [I_m; 0] (m unit diagonal entries, no torsion).
+    For v = K_mat @ x, U*v = D*(V^{-1}*x), so (U*v)[:m] == V^{-1}*x, giving
+    x = V @ (U*v)[:m]."""
+    m = len(K)
+    if m == 0:
+        return [[] for _ in cols]
+    n = len(K[0])
+    K_mat = [[K[j][i] for j in range(m)] for i in range(n)]
+    _, U, V = _smith_normal_form(K_mat)
+    result = []
+    for col in cols:
+        u_col = [sum(U[i][t] * col[t] for t in range(n)) for i in range(n)]
+        y = u_col[:m]
+        x = [sum(V[i][t] * y[t] for t in range(m)) for i in range(m)]
+        result.append(x)
+    return result
+
+
+def _unimodular_inverse(M: List[List[int]]) -> List[List[int]]:
+    """Inverse of a unimodular integer matrix M (det = +-1), computed exactly
+    via Gauss-Jordan elimination over the rationals (Fraction) -- guaranteed
+    to land on integers since det(M) = +-1. Used by DGA.bilin_hom_z_gens to
+    invert a Smith-normal-form change-of-basis matrix back onto the original
+    kernel basis."""
+    m = len(M)
+    aug = [[Fraction(x) for x in row] + [Fraction(i == j) for j in range(m)]
+           for i, row in enumerate(M)]
+    for col in range(m):
+        piv = next(r for r in range(col, m) if aug[r][col] != 0)
+        aug[col], aug[piv] = aug[piv], aug[col]
+        inv = 1 / aug[col][col]
+        aug[col] = [x * inv for x in aug[col]]
+        for r in range(m):
+            if r != col and aug[r][col] != 0:
+                factor = aug[r][col]
+                aug[r] = [x - factor * y for x, y in zip(aug[r], aug[col])]
+    return [[int(x) for x in row[m:]] for row in aug]
 
 
 def _term_type(word: tuple):
@@ -700,6 +943,62 @@ def _eval_letter(letter, augm_dict: dict, p: int) -> int:
     return pow(augm_dict[('lambda', c)], k, p)
 
 
+def _eval_letter_z(letter, augm_dict: dict) -> int:
+    """ε(letter) over Z: a chord generator evaluates via augm_dict; a basepoint
+    power ('lambda', c, k) evaluates to ε(t_c)**(k % 2) via augm_dict[('lambda', c)].
+
+    NOT _eval_letter(letter, augm_dict, None) -- pow(x, k) for a negative k and
+    mod=None returns a Python *float* (e.g. pow(-1, -1) == -1.0), which would
+    silently float-poison the integer matrices this feeds into; negative λ
+    exponents are common in real differentials. A Z-augmentation forces
+    ε(t_c) in {1, -1}, so ε(t_c)**(k % 2) is exact for every integer k --
+    Python's k % 2 is 0 or 1 even for negative k, and (+-1)**(k % 2) always
+    equals (+-1)**k since (+-1) is its own inverse."""
+    if isinstance(letter, int):
+        return augm_dict.get(letter, 0)
+    _, c, k = letter
+    return augm_dict[('lambda', c)] ** (k % 2)
+
+
+def _is_z_augmentation(dga: 'DGA', data: dict, grading_mod: int) -> Optional[Any]:
+    """Check whether `data` is a genuine Z-valued augmentation of dga (which
+    must be over Z[λ]): {gen: int} on grade-0 generators (for grading_mod),
+    {('lambda', c): value} with value in {1, -1} per component, and ε∘∂ = 0
+    over Z for every grade-1 generator (only grade-1 generators can have a
+    nonzero equation, for grading reasons -- the same restriction
+    DGA._augmentation_system's `conditions` already encodes, reused here via
+    n=2 as an arbitrary placeholder modulus: conditions/grade0_gens/grade1_gens
+    don't depend on n, only var_ranges/units do, which aren't used here).
+
+    Returns None if valid; otherwise a key identifying the first failure, so
+    the caller can build a precise error message without re-scanning:
+      ('lambda', c)  -- data[('lambda', c)] is not in {1, -1} (or missing)
+      g (int)        -- either a non-grade-0 generator with nonzero data, or
+                        a grade-1 generator whose ε∘∂ = 0 equation fails
+    """
+    for c in range(dga.num_components):
+        if data.get(('lambda', c)) not in (1, -1):
+            return ('lambda', c)
+
+    sysm = dga._augmentation_system(dga.differential, grading_mod, 2, None)
+    grade0_set = set(sysm.grade0_gens)
+    for g in range(1, len(dga.gradings) + 1):
+        if g not in grade0_set and data.get(g, 0) != 0:
+            return g
+
+    for g1, cond in zip(sysm.grade1_gens, sysm.conditions):
+        total = 0
+        for word, coeff in cond:
+            term = coeff
+            for letter in word:
+                term *= _eval_letter_z(letter, data)
+            total += term
+        if total != 0:
+            return g1
+
+    return None
+
+
 def _bilin_diff_mat_zp(domain, rng, zn_d, aug0_dict, aug1_dict, p):
     """Z/p bilinearized-differential matrix: domain → rng, w.r.t. the ordered
     pair (aug0, aug1). For the distinguished chord at position pos in a word,
@@ -718,6 +1017,29 @@ def _bilin_diff_mat_zp(domain, rng, zn_d, aug0_dict, aug1_dict, p):
                         elif li > pos:
                             prod = (prod * _eval_letter(letter, aug1_dict, p)) % p
                     mat[rng_idx[a]][col] = (mat[rng_idx[a]][col] + prod) % p
+    return mat
+
+
+def _bilin_diff_mat_z(domain, rng, z_d, aug0_dict, aug1_dict):
+    """Z bilinearized-differential matrix: domain → rng, w.r.t. the ordered
+    pair (aug0, aug1) -- the integer analogue of _bilin_diff_mat_zp (no
+    modulus, and _eval_letter_z instead of _eval_letter -- see its docstring
+    for why). z_d is the un-reduced dga('Zlambda').differential. Same
+    distinguished-chord split (aug0 left / aug1 right) and order-sensitivity;
+    aug0=aug1 recovers the single-augmentation linearized matrix over Z."""
+    rng_idx = {g: i for i, g in enumerate(rng)}
+    mat = [[0] * len(domain) for _ in range(len(rng))]
+    for col, gen_d in enumerate(domain):
+        for word, coeff in z_d[gen_d - 1].items():
+            for pos, a in enumerate(word):
+                if a in rng_idx:
+                    prod = coeff
+                    for li, letter in enumerate(word):
+                        if li < pos:
+                            prod *= _eval_letter_z(letter, aug0_dict)
+                        elif li > pos:
+                            prod *= _eval_letter_z(letter, aug1_dict)
+                    mat[rng_idx[a]][col] += prod
     return mat
 
 
@@ -782,6 +1104,19 @@ def _format_poincare(poly: Dict[int, int]) -> str:
         d = poly[g]
         terms.append(f"t^{g}" if d == 1 else f"{d}*t^{g}")
     return " + ".join(terms)
+
+
+def _format_z_group(free_rank: int, torsion: List[int]) -> str:
+    """Format one grading's (free_rank, torsion_factors) -- as returned per
+    grading by DGA.bilin_hom_z -- as e.g. "Z^2 + Z/3" ("Z" for free_rank=1,
+    "0" for the trivial group)."""
+    parts = []
+    if free_rank == 1:
+        parts.append("Z")
+    elif free_rank > 1:
+        parts.append(f"Z^{free_rank}")
+    parts.extend(f"Z/{d}" for d in torsion)
+    return " + ".join(parts) if parts else "0"
 
 
 def _format_ruling(poly: Dict[int, int]) -> str:
@@ -2721,7 +3056,7 @@ class DGA:
             for g1 in grade1_gens
         ]
         return _AugSystem(conditions, var_ranges, all_vars,
-                          grade0_gens, lambda_keys, units)
+                          grade0_gens, grade1_gens, lambda_keys, units)
 
     def augmentations(
         self,
@@ -3422,6 +3757,222 @@ class DGA:
                 result[j] = dim
         return result
 
+    def _bilin_hom_z_as_dict(self, aug0: 'Augmentation', aug1: 'Augmentation',
+                             grading_mod: int) -> Dict[int, Tuple[int, List[int]]]:
+        """{grading: (free_rank, [torsion_factors])} for the ordered pair
+        (aug0, aug1) at grading_mod over Z -- the Z analogue of
+        _lin_hom_as_dict's Z/n branch, reusing the exact same grade_key-dict
+        loop shape (Step 0 of notes/bilin_hom_z_plan_revised.md), but Smith
+        normal form of mat_in in place of a bare rank, since Z-homology can
+        have torsion: free_rank = dim C_j - rank(mat_out) - rank(mat_in),
+        torsion = mat_in's invariant factors > 1. Gradings with (0, [])
+        omitted."""
+        gr = self.gradings
+        n = grading_mod
+        if n == 0:
+            max_g, min_g = max(gr), min(gr)
+            spaces: Dict[int, List[int]] = {g: [] for g in range(min_g, max_g + 1)}
+            for i, g in enumerate(gr):
+                spaces[g].append(i + 1)
+
+            def grade_key(g: int) -> int:
+                return g
+        else:
+            from collections import defaultdict
+            spaces = defaultdict(list)
+            for i, g in enumerate(gr):
+                spaces[g % n].append(i + 1)
+
+            def grade_key(g: int) -> int:
+                return g % n
+
+        z_d = self.differential
+        aug0_dict, aug1_dict = aug0.data, aug1.data
+        result: Dict[int, Tuple[int, List[int]]] = {}
+        for j in list(spaces):
+            mat_out = _bilin_diff_mat_z(spaces[j], spaces.get(grade_key(j - 1), []),
+                                        z_d, aug0_dict, aug1_dict)
+            mat_in  = _bilin_diff_mat_z(spaces.get(grade_key(j + 1), []), spaces[j],
+                                        z_d, aug0_dict, aug1_dict)
+            D_in, _, _ = _smith_normal_form(mat_in)
+            r_in = min(len(D_in), len(D_in[0])) if D_in else 0
+            diag_in = [D_in[i][i] for i in range(r_in)]
+            rank_in = sum(1 for d in diag_in if d != 0)
+            torsion = sorted(d for d in diag_in if d not in (0, 1))
+            free_rank = len(spaces[j]) - _int_rank(mat_out) - rank_in
+            if free_rank or torsion:
+                result[j] = (free_rank, torsion)
+        return result
+
+    def bilin_hom_z(
+        self,
+        aug0: 'Augmentation',
+        aug1: Optional['Augmentation'] = None,
+        grading_mod: int = 0,
+        as_str: bool = False,
+    ) -> Union[Dict[int, Tuple[int, List[int]]], Dict[int, str]]:
+        """
+        Free ranks and torsion of bilinearized contact homology over Z, for a
+        pair of Z-valued augmentations (aug1 omitted -- the diagonal,
+        single-augmentation linearized homology over Z). See
+        notes/bilin_hom_z_plan_revised.md.
+
+        self must be a Z[λ] DGA (self.ring == GroundRing.ZLAMBDA); aug0, aug1
+        must be grading_mod-graded augmentations of this DGA (aug0.dga is
+        self, aug0.grading_mod == grading_mod, and likewise for aug1 -- same
+        guards as DGA.lin_hom). Unlike lin_hom, finding Z-valued augmentations
+        automatically is out of scope (impractical/undecidable in general):
+        the caller must supply aug0 (and aug1) directly, e.g. as an
+        Augmentation over self with integer .data ({gen: int} on grade-0
+        generators, {('lambda', c): 1 or -1} per component).
+
+        Both augmentations are validated (ε∘∂ = 0 over Z and λ ∈ {1, -1} for
+        each) and a ValueError is raised naming which one and why if not --
+        this is a correctness gate, not a formality: d_{aug0,aug1}² = 0
+        (Bourgeois-Chantraine) only holds when both inputs are genuine
+        augmentations.
+
+        Returns {grading: (free_rank, [torsion_factors])} (gradings with
+        (0, []) omitted), e.g. {0: (2, [3])} means Z² ⊕ Z/3 in grading 0.
+        as_str=True instead returns {grading: str} with each group formatted
+        as e.g. "Z^2 + Z/3" (there is no single combined-gradings string the
+        way lin_hom's Poincaré polynomial has, since each grading is its own
+        abelian group, not just a dimension).
+        """
+        aug1 = self._validate_bilin_hom_z_args(aug0, aug1, grading_mod)
+        result = self._bilin_hom_z_as_dict(aug0, aug1, grading_mod)
+        if as_str:
+            return {g: _format_z_group(*fr_t) for g, fr_t in result.items()}
+        return result
+
+    def _validate_bilin_hom_z_args(self, aug0: 'Augmentation', aug1: Optional['Augmentation'],
+                                    grading_mod: int) -> 'Augmentation':
+        """Shared guard for bilin_hom_z/bilin_hom_z_gens: ring, aug0/aug1
+        membership, grading_mod consistency and domain, and Z-augmentation
+        validity (see DGA.bilin_hom_z's docstring for what each check means
+        and why). Returns aug1 defaulted to aug0 if it was None."""
+        if aug1 is None:
+            aug1 = aug0
+        if self.ring != GroundRing.ZLAMBDA:
+            raise NotImplementedError(
+                'bilin_hom_z requires a Z[λ] DGA (self.ring == GroundRing.ZLAMBDA).'
+            )
+        if aug0.dga is not self or aug1.dga is not self:
+            raise ValueError('aug0 and aug1 must be augmentations of this DGA')
+        if aug0.grading_mod != grading_mod or aug1.grading_mod != grading_mod:
+            raise ValueError(
+                f'aug0 and aug1 must both be grading_mod={grading_mod}-graded '
+                f'(got aug0.grading_mod={aug0.grading_mod}, aug1.grading_mod={aug1.grading_mod})'
+            )
+        _rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
+        if not all(_divisible(grading_mod, 2 * r) for r in _rots):
+            raise ValueError(
+                f"grading_mod={grading_mod} is out of domain for this diagram; "
+                f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
+            )
+        for name, aug in (('aug0', aug0), ('aug1', aug1)):
+            bad = _is_z_augmentation(self, aug.data, grading_mod)
+            if bad is None:
+                continue
+            if isinstance(bad, tuple):
+                raise ValueError(
+                    f'{name} is not a Z-valued augmentation: component {bad[1]} '
+                    f"lambda value is not a unit (must be 1 or -1)"
+                )
+            raise ValueError(
+                f'{name} is not a Z-valued augmentation: generator {bad} either has '
+                f'nonzero data on a non-grade-0 generator, or its ε∘∂=0 equation fails'
+            )
+        return aug1
+
+    def bilin_hom_z_gens(
+        self,
+        aug0: 'Augmentation',
+        aug1: Optional['Augmentation'] = None,
+        grading_mod: int = 0,
+    ) -> Dict[int, List[Tuple[Any, List[Tuple[int, int]]]]]:
+        """
+        Generating set (with orders) for bilinearized contact homology over Z,
+        for the ordered pair (aug0, aug1) (aug1 omitted -- diagonal). Same
+        validation and guards as bilin_hom_z; see its docstring and
+        notes/bilin_hom_z_plan_revised.md.
+
+        For each grading, presents H_j = coker(d_in: C_{j+1} -> ker(d_out)):
+        a Z-basis K of ker(d_out) (via _int_kernel_basis), the presentation
+        matrix P of d_in's image in that basis (via _int_solve_in_basis, using
+        d²=0 to guarantee integer coordinates exist), and the Smith normal
+        form of P to read off each class's order and re-express it back in
+        the K-basis via the inverse of P's SNF row-transform.
+
+        Returns {grading: [(order, [(gen, coeff), ...]), ...]} -- one entry
+        per generating class: order is math.inf for a free class or the
+        integer torsion order d>1 for a torsion class (order-1 classes are
+        the identity of the quotient and are never listed), and the
+        representative is a cycle in C_j (mat_out @ rep == 0 over Z) given as
+        integer (generator, coefficient) pairs -- the Z analogue of
+        Augmentation.cohomology_basis's (gen, coeff) pairs. This is a
+        *generating set*, not a basis: unlike a vector-space basis, the
+        specific representative and the split between which classes get
+        which order are artifacts of the SNF computation, not canonical.
+        Gradings with no generators are omitted.
+        """
+        aug1 = self._validate_bilin_hom_z_args(aug0, aug1, grading_mod)
+
+        gr = self.gradings
+        n = grading_mod
+        if n == 0:
+            max_g, min_g = max(gr), min(gr)
+            spaces: Dict[int, List[int]] = {g: [] for g in range(min_g, max_g + 1)}
+            for i, g in enumerate(gr):
+                spaces[g].append(i + 1)
+
+            def grade_key(g: int) -> int:
+                return g
+        else:
+            from collections import defaultdict
+            spaces = defaultdict(list)
+            for i, g in enumerate(gr):
+                spaces[g % n].append(i + 1)
+
+            def grade_key(g: int) -> int:
+                return g % n
+
+        z_d = self.differential
+        aug0_dict, aug1_dict = aug0.data, aug1.data
+        result: Dict[int, List[Tuple[Any, List[Tuple[int, int]]]]] = {}
+        for j in list(spaces):
+            domain = spaces[j]
+            mat_out = _bilin_diff_mat_z(domain, spaces.get(grade_key(j - 1), []),
+                                        z_d, aug0_dict, aug1_dict)
+            mat_in  = _bilin_diff_mat_z(spaces.get(grade_key(j + 1), []), domain,
+                                        z_d, aug0_dict, aug1_dict)
+            K = _int_kernel_basis(mat_out, len(domain))
+            m = len(K)
+            if m == 0:
+                continue
+            in_ncols = len(mat_in[0]) if mat_in else 0
+            cols = [[row[c] for row in mat_in] for c in range(in_ncols)]
+            coords = _int_solve_in_basis(K, cols)
+            q = len(coords)
+            P = [[coords[c][row] for c in range(q)] for row in range(m)]
+            D_p, U_p, _ = _smith_normal_form(P)
+            r_p = min(len(D_p), len(D_p[0])) if D_p else 0
+            diag = [D_p[i][i] for i in range(r_p)] + [0] * (m - r_p)
+            Uinv = _unimodular_inverse(U_p)
+            gens: List[Tuple[Any, List[Tuple[int, int]]]] = []
+            for i in range(m):
+                d = diag[i]
+                if d == 1:
+                    continue
+                order: Any = inf if d == 0 else d
+                w = [Uinv[t][i] for t in range(m)]
+                rep_full = [sum(w[t] * K[t][c] for t in range(m)) for c in range(len(domain))]
+                rep = [(domain[c], v) for c, v in enumerate(rep_full) if v != 0]
+                gens.append((order, rep))
+            if gens:
+                result[j] = gens
+        return result
+
     def lin_hom_summary(self, format: bool = False):
         """
         Compact summary of all m-graded linearized-homology collections at once.
@@ -3948,6 +4499,11 @@ class Augmentation:
     cohomology_basis(other=None)
                             basis for (bilinearized, if other given) cohomology;
                             Z/2 and prime Z/p
+    bilin_hom_z(other=None)
+                            free ranks/torsion of (bilinearized, if other given)
+                            homology over Z; self.dga must be Z[λ]
+    bilin_hom_z_gens(other=None)
+                            generating set (with orders) for the above
     double_products(return_dual_basis=False)
                             (Z/2 only) cup-product table; see method docstring
     """
@@ -4100,6 +4656,27 @@ class Augmentation:
             cohom = [[(space[i], v) for i, v in enumerate(vec) if v] for vec in hom_vecs]
             result.append([c for c in cohom if c])
         return result
+
+    def bilin_hom_z(self, other: Optional['Augmentation'] = None):
+        """
+        Free ranks and torsion of the (bilinearized, if other is given)
+        contact homology over Z of the ordered pair (self, other). other=None
+        (default) is the diagonal other=self. self.dga must be a Z[λ] DGA
+        (self and other are Z-valued augmentations, per DGA.bilin_hom_z).
+        Delegates to self.dga.bilin_hom_z(self, other, grading_mod=self.grading_mod);
+        see its docstring for validation, guards, and the return format.
+        """
+        return self.dga.bilin_hom_z(self, other, grading_mod=self.grading_mod)
+
+    def bilin_hom_z_gens(self, other: Optional['Augmentation'] = None):
+        """
+        Generating set (with orders) for the (bilinearized, if other is
+        given) contact homology over Z of the ordered pair (self, other).
+        other=None (default) is the diagonal other=self. Delegates to
+        self.dga.bilin_hom_z_gens(self, other, grading_mod=self.grading_mod);
+        see its docstring for validation, guards, and the return format.
+        """
+        return self.dga.bilin_hom_z_gens(self, other, grading_mod=self.grading_mod)
 
     @overload
     def double_products(self, return_dual_basis: Literal[False] = ...) -> Tuple[List[List[Union[List[int], str]]], List[List[int]]]: ...

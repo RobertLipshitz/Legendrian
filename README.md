@@ -9,7 +9,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (3181 tests) |
+| `test_legendrian.py` | Test suite (3231 tests) |
 | `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
@@ -171,6 +171,8 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 | `all_lin_hom(grading_mod, as_str, max_search)` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Cached. `max_search` is forwarded to `augmentations` (see the search-limit note below). |
 | `lin_hom_reps(grading_mod)` | `(poly, representative_augmentation)` pairs, one per distinct polynomial. |
 | `lin_hom(aug0, aug1=None, grading_mod=0, as_str=False)` | Poincaré-Chekanov polynomial for `aug0` alone (`aug1` omitted — the diagonal, same value as `aug0.lin_hom`) or, when `aug1` is given, the bilinearized polynomial for the ordered pair (Bourgeois–Chantraine). Both must be `grading_mod`-graded augmentations of this DGA. |
+| `bilin_hom_z(aug0, aug1=None, grading_mod=0, as_str=False)` | Free ranks and torsion of contact homology **over Z** for a pair of *Z-valued* augmentations (`aug1` omitted — the diagonal). Only on a `Z[λ]` DGA. Unlike `lin_hom`, finding Z-augmentations automatically is out of scope; supply `aug0`/`aug1` directly as `Augmentation`s over this DGA with integer `.data` (`{gen: int}` on grade-0 generators, `{('lambda', c): 1 or -1}` per component). Both are validated (`ε∘∂=0` over Z, λ∈{1,−1}); a non-augmentation raises `ValueError` naming which one and why — this matters because `d_{aug0,aug1}²=0` (Bourgeois–Chantraine) only holds for genuine augmentations. Returns `{grading: (free_rank, [torsion_factors])}` (gradings with `(0, [])` omitted), e.g. `{0: (2, [3])}` means `Z² ⊕ Z/3`. `as_str=True` returns `{grading: str}` instead, e.g. `{0: "Z^2 + Z/3"}`. |
+| `bilin_hom_z_gens(aug0, aug1=None, grading_mod=0)` | Generating set (with orders) for the homology `bilin_hom_z` computes the free ranks/torsion of. Same validation/guards. Returns `{grading: [(order, [(gen, coeff), …]), …]}`: `order` is `math.inf` for a free class or the integer torsion order (`order-1` classes are never listed); the representative is a cycle given as integer `(generator, coefficient)` pairs, the Z analogue of `cohomology_basis`'s pairs — a *generating set*, not a basis. Gradings with no generators are omitted. |
 | `aug_homotopic(aug0, aug1, grading_mod=0)` | `True` iff `aug0`, `aug1` are DGA homotopic (cf. [NRSSZ20, §5.3.2]): a degree `+1` `(aug0,aug1)`-derivation `K` with `aug0 − aug1 = K∘∂`. |
 | `aug_homotopy_classes(grading_mod=0, max_search=...)` | Partition `augmentations(grading_mod)` into DGA-homotopy classes via pairwise `aug_homotopic` tests (union-find).  `max_search` bounds the pair count `k(k−1)/2` for `k` augmentations, raising `AugSearchLimitError` before doing the work if exceeded (see the search-limit note below). |
 | `lin_hom_summary(format=False)` | Compact summary of all m-graded linearized-homology collections at once. Buckets augmentations by maximal grading modulus `M(ε)`; returns `{m: [(poly, rep_aug), …]}`, where each `poly` is a `{degree: dim}` dict — the same data as a Poincaré-Chekanov polynomial, but not formatted as one — keeping only those not derivable by coarsening a finer bucket. With `format=True`, returns `{m: [poly_str, …]}` instead, formatting each `poly` as a string in t (like `format_poincare`) and dropping the representative augmentations. Caches; if present, `all_lin_hom` derives from it instead of re-enumerating augmentations. |
@@ -197,6 +199,8 @@ A single augmentation ε: (DGA generators) → (ground ring). Obtained via `DGA.
 | `lin_hom` | Poincaré-Chekanov polynomial `{grading: dim}` for this single augmentation (the diagonal only — see `DGA.lin_hom(aug0, aug1)` for the bilinearized polynomial of an ordered pair, which isn't symmetric so isn't offered as a method here); cached |
 | `format_poincare()` | `lin_hom` formatted as a polynomial string in t |
 | `cohomology_basis(other=None)` | Basis for linearized cohomology (Z/2 and prime Z/p). `other=None` is the diagonal (single-augmentation) case; passing another augmentation of the same `DGA` gives a basis for the bilinearized cohomology of `(self, other)`. Returns `List[List[List[Tuple[int,int]]]]`: outer list is one entry per grading space (highest grade first), middle list is the basis for that grade, inner list is the basis vector as `(generator, coefficient)` pairs. |
+| `bilin_hom_z(other=None)` | Shorthand for `self.dga.bilin_hom_z(self, other, grading_mod=self.grading_mod)`. `self.dga` must be `Z[λ]` and `self`/`other` must be Z-valued augmentations; see `DGA.bilin_hom_z`. |
+| `bilin_hom_z_gens(other=None)` | Shorthand for `self.dga.bilin_hom_z_gens(self, other, grading_mod=self.grading_mod)`; see `DGA.bilin_hom_z_gens`. |
 | `double_products(return_dual_basis=False)` | Cup-product table `(table, co_basis)` on linearized cohomology (Z/2 only); see [CEKSW11]. `table[j][k]` is `'.'` (zero) or a list of positions into `co_basis` whose F₂ sum is the product; degree convention `|m₂(α,β)| = |α|+|β|+1`. Pass `return_dual_basis=True` to also get the cochain-cocycle reps used as m₂ inputs. Cached. |
 
 ### `GroundRing`
@@ -454,6 +458,31 @@ print(d.lin_hom(e0, e1))                  # {0: 1}  -- off-diagonal can be small
 # cohomology_basis(other) gives an actual basis (as (generator, coefficient) pairs),
 # not just the dimensions lin_hom counts:
 print(e0.cohomology_basis(e1))             # [[], [[(4, 1)]], []] -- matches lin_hom(e0, e1)'s {0: 1}
+```
+
+### Bilinearized LCH over Z
+
+`bilin_hom_z`/`bilin_hom_z_gens` compute contact homology over Z (free ranks
+*and* torsion), given a hand-supplied Z-valued augmentation -- finding one
+automatically is out of scope. Here's a small hand-built `Z[λ]` DGA (via
+`DGA.abstract`) with generators `a1, a2` (grade 0, `∂ = 0`), `a3` (grade 1,
+`∂(a3) = 3·a1`), `a4` (grade 2, `∂ = 0`); the all-zero augmentation with
+`λ → −1` is valid since `a3`'s equation `3·ε(a1) = 0` holds at `ε(a1) = 0`:
+
+```python
+from legendrian import DGA, Augmentation, GroundRing
+
+diff = [{}, {}, {(1,): 3}, {}]
+d = DGA.abstract(gradings=[0, 0, 1, 2], differential=diff,
+                 ring=GroundRing.ZLAMBDA, rot=0, num_components=1)
+eps = Augmentation({('lambda', 0): -1}, d, grading_mod=0)
+
+print(d.bilin_hom_z(eps, as_str=True))     # {0: 'Z + Z/3', 2: 'Z'}
+                                            # -- a1's class has order 3 (from ∂(a3)=3·a1),
+                                            #    a2 and a4 are free (never appear in ∂)
+
+print(d.bilin_hom_z_gens(eps))
+# {0: [(3, [(1, 1)]), (inf, [(2, 1)])], 2: [(inf, [(4, 1)])]}
 ```
 
 ### Multiple Legendrian reps
