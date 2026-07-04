@@ -1580,7 +1580,9 @@ class TestRulings:
             for b in braids:
                 k = Leg(b)
                 if k.rot == 0 and k.rulings():
-                    assert len(k.augmentations()) > 0, \
+                    # one_aug (existence only) rather than enumerating all
+                    # augmentations -- same assertion, ~10x faster on this sweep.
+                    assert k.one_aug() is not None, \
                         f"rulings but no augmentations: {name}"
 
     def test_rulings_z_graded_raises_for_nonzero_rot_link(self):
