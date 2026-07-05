@@ -195,27 +195,20 @@ DEFAULT_GROUND_RING: GroundRing = GroundRing.Z2
 # raises AugSearchLimitError.
 #
 # This bounds the number of augmentation CANDIDATES evaluated, not the number
-# of augmentations found.  For Z/2 (algorithm='auto') the count is 2^k where k
-# is the number of free generators after iterative presolve; for Z/n it is the
-# product of per-variable ranges over the free variables that survive linear
-# pre-reduction.
+# of augmentations found: the product of per-variable ranges over the free
+# variables that survive linear pre-reduction (2^k for Z/2, since each free
+# variable there ranges over {0,1} -- Z/2 uses the same linear-presolve +
+# brute-force algorithm as every other Z/n; see notes/z2_unification_plan.md).
 #
 # Per-candidate cost is dominated by evaluating every grade-1 condition, so it
 # scales with the knot's condition count -- it is NOT a fixed few-ns constant.
-# Tiny knots run ~tens of ns/candidate, but in the regime that actually reaches
-# this limit (large knots, dozens-to-~100+ grade-0 generators) measured cost is
-# ~1.7 µs/candidate for Z/2 and ~2.5-7.7 µs/candidate for Z/n (Z/3, Z/5, ...
-# cost about the same per candidate -- the modulus value is not the bottleneck).
-# The default of 3*10**7 therefore corresponds, for a large knot, to roughly:
-#   Z/2  auto: ≈ 50 s
-#   Z/n  zn:   ≈ 1.5-4 min
-# i.e. a wall-clock budget of about 5 minutes worst-case.  (A single candidate
-# COUNT cap can't be uniformly tight across rings, since per-candidate cost
-# differs ~4x; this value targets ~5 min for the slower Z/n path.)
-#
-# Raise the limit or pass max_search=None to DGA.augmentations() if you need
-# results for knots with larger search spaces; or use DGA.one_aug to find a
-# single augmentation (or certify none) far faster than enumerating.
+# Tiny knots run in tens of ns/candidate; for large knots (dozens-to-~100+
+# grade-0 generators), prior measurement (pre-unification, Z/n only) found
+# ~2.5-7.7 µs/candidate, roughly ring-independent. The default of 3*10**7
+# targets a several-minute wall-clock budget in that regime; raise the limit
+# or pass max_search=None to DGA.augmentations() if you need results for knots
+# with larger search spaces, or use DGA.one_aug to find a single augmentation
+# (or certify none) far faster than enumerating.
 DEFAULT_AUG_SEARCH_LIMIT: int = 3 * 10**7
 
 # Sentinel for the `max_search` default. Distinguishes "caller omitted
@@ -844,32 +837,6 @@ def _dual_cocycle_basis_f2(cocycle_ker, chain_cycle_sets, n):
     return result
 
 
-def _quotient_basis_f2(ker_vecs, im_vecs, sz):
-    """Basis for ker/im over F_2 (both subspaces of F_2^sz, im ⊆ ker)."""
-    if not ker_vecs:
-        return []
-    pivots: dict = {}
-    for v in im_vecs:
-        reduced = list(v)
-        for pc in sorted(pivots):
-            if reduced[pc]:
-                reduced = [reduced[j] ^ pivots[pc][j] for j in range(sz)]
-        pc = next((j for j, x in enumerate(reduced) if x), None)
-        if pc is not None:
-            pivots[pc] = reduced
-    result_vecs = []
-    for v in ker_vecs:
-        reduced = list(v)
-        for pc in sorted(pivots):
-            if reduced[pc]:
-                reduced = [reduced[j] ^ pivots[pc][j] for j in range(sz)]
-        pc = next((j for j, x in enumerate(reduced) if x), None)
-        if pc is not None:
-            result_vecs.append(v)
-            pivots[pc] = reduced
-    return result_vecs
-
-
 def _null_space_zn(m, n):
     """Null space (kernel basis) of a Z/n matrix m (list of row lists), n prime."""
     if not m or not m[0]:
@@ -1319,116 +1286,6 @@ def _simplify_dict_diff(diff_list: List[Dict], gradings: List[int], ring: Ground
     ]
     proj_remapped = {
         r: {_remap_word(word): c for word, c in poly.items()}
-        for r, poly in proj.items()
-    }
-    return new_gradings, new_diff, new_names, remap, proj_remapped
-
-
-# --- Z/2 analogue of the above, on the native list-of-monomials format ---
-
-def _z2_normalize(monomials: Iterable[list]) -> set:
-    """Reduce a Z/2 list-of-monomials poly to the set of monomials of odd multiplicity."""
-    counts = Counter(tuple(m) for m in monomials)
-    return {word for word, k in counts.items() if k % 2 == 1}
-
-
-def _z2_poly_mul(p1: set, p2: set) -> set:
-    """Concatenation product over Z/2 (word concatenation; mod-2 cancellation)."""
-    result: set = set()
-    for w1 in p1:
-        for w2 in p2:
-            w = w1 + w2
-            if w in result:
-                result.discard(w)
-            else:
-                result.add(w)
-    return result
-
-
-def _z2_apply_phi(poly: set, x: int, y: int, Y: set) -> set:
-    """Image of a Z/2 poly under the algebra map x -> 0, y -> Y, other generators fixed."""
-    result: set = set()
-    for word in poly:
-        if x in word:
-            continue
-        acc = {()}
-        for g in word:
-            factor = Y if g == y else {(g,)}
-            acc = _z2_poly_mul(acc, factor)
-        result ^= acc
-    return result
-
-
-def _find_z2_simplify_pivot(diff: Dict[int, set], alive: set):
-    """First eligible (x, y) pivot for simplify()'s Z/2 path, else None."""
-    for x in sorted(alive):
-        poly = diff[x]
-        if () in poly:
-            continue
-        occurrences: Dict[int, list] = {}
-        for word in poly:
-            for g in set(word):
-                occurrences.setdefault(g, []).append(word)
-        if x in occurrences:
-            # x in u: Y would carry x, leaving a dangling reference to a
-            # deleted generator (see _find_simplify_pivot).
-            continue
-        for y in sorted(occurrences):
-            if y == x:
-                continue
-            words = occurrences[y]
-            if len(words) == 1 and words[0] == (y,):
-                return x, y
-    return None
-
-
-def _simplify_z2_diff(diff_list: List[list], gradings: List[int],
-                      names: Optional[List[str]] = None, verbose: bool = False):
-    """Greedy algebraic handle cancellation on the Z/2 list-of-monomials format.
-
-    Z/2 has no lambda, and its only unit is 1, so every nonzero coefficient is
-    automatically a unit -- "coefficient" reduces to set membership mod 2.
-    Returns (new_gradings, new_diff_list, new_names, remap, proj) for the
-    surviving generators; surviving generators keep their original label
-    (new_names is None when names is None).  See _simplify_dict_diff for the
-    meaning of remap and proj (the destabilization projection).
-    """
-    n = len(diff_list)
-    alive = set(range(1, n + 1))
-    diff = {g: _z2_normalize(diff_list[g - 1]) for g in alive}
-    proj: Dict[int, set] = {}  # removed gen -> poly (set of words) over live gens
-
-    while True:
-        pivot = _find_z2_simplify_pivot(diff, alive)
-        if pivot is None:
-            break
-        x, y = pivot
-        Y = diff[x] - {(y,)}
-        del diff[x]
-        del diff[y]
-        alive.discard(x)
-        alive.discard(y)
-        for z in alive:
-            gens_z = {g for word in diff[z] for g in word}
-            if x in gens_z or y in gens_z:
-                diff[z] = _z2_apply_phi(diff[z], x, y, Y)
-        for r in proj:
-            proj[r] = _z2_apply_phi(proj[r], x, y, Y)
-        proj[x] = set()
-        proj[y] = Y
-        if verbose:
-            print(f'simplify: cancelled generators ({x}, {y})')
-
-    survivors = sorted(alive)
-    remap = {old: i + 1 for i, old in enumerate(survivors)}
-    new_gradings = [gradings[old - 1] for old in survivors]
-    new_names = [names[old - 1] for old in survivors] if names is not None else None
-    new_diff = [
-        sorted([remap[g] for g in word] for word in diff[old])
-        for old in survivors
-    ]
-    proj_remapped = {
-        r: {tuple(remap[g] for g in word) for word in poly}
         for r, poly in proj.items()
     }
     return new_gradings, new_diff, new_names, remap, proj_remapped
@@ -2674,11 +2531,13 @@ class DGA:
 
     Differential  (lazily computed, cached)
     ----------------------------------------
-    dga.differential   native format for ring:
-      Z2      list of list-of-monomials
-      ZLAMBDA list of word → coeff dicts (word = tuple of letters, each a chord
-              int or a basepoint power ('lambda', c, k) meaning t_c^k)
-      Z/p     same as ZLAMBDA format, integer coefficients reduced mod p
+    dga.differential   list of word → coeff dicts for every ring (word = tuple
+              of letters, each a chord int or a basepoint power ('lambda', c, k)
+              meaning t_c^k):
+      ZLAMBDA integer coefficients over Z[λ]
+      Z/n     same words, integer coefficients reduced mod n (Z/2 included --
+              n=2 is just another prime; λ letters stay symbolic, evaluating to
+              the only unit 1)
 
     Methods
     -------
@@ -2890,63 +2749,24 @@ class DGA:
     @property
     def differential(self):
         """
-        The DGA differential, computed once and cached. Format depends on self.ring.
+        The DGA differential, computed once and cached.
 
         The DGA itself is defined over Z/2 in [Ch02] and extended to Z-coefficients
         with coherent orientations in [ENS02]; the plat-form algorithm used here
         follows [Ng03].
 
-        Links are supported over all rings. For ZLAMBDA and Z/n the returned list of
-        dicts is keyed by word, a tuple of letters each either a chord (int) or a
-        basepoint power ('lambda', c, k) meaning t_c^k at its position in the word
-        (c = 0-indexed component; the basepoint cusp's sign depends on the cusp's
+        Links are supported over all rings. The returned list of dicts is keyed
+        by word, a tuple of letters each either a chord (int) or a basepoint
+        power ('lambda', c, k) meaning t_c^k at its position in the word (c =
+        0-indexed component; the basepoint cusp's sign depends on the cusp's
         orientation: lower-strand Maslov potential odd → λ_c (k=+1), even → λ_c^{-1}
-        (k=-1)). Z/n integer coefficients are reduced mod n; λ_c letters remain
-        symbolic for evaluation at augmentation time.
+        (k=-1)). Z/n (including Z/2) integer coefficients are reduced mod n;
+        λ_c letters remain symbolic for evaluation at augmentation time.
         """
         if self._differential is not None:
             return self._differential
 
-        b = self.leg.braid
-
-        if self.ring == GroundRing.Z2:
-
-            def acd2(last_idx, top, bottom, top_ch, bot_ch):
-                if top > bottom:
-                    return []
-                if last_idx == 1:
-                    if top % 2 == 1 and bottom == top + 1:
-                        return [[]] if not top_ch and not bot_ch else [top_ch + list(reversed(bot_ch))]
-                    return []
-                ni = last_idx - 1
-                c = b[ni - 1]
-                top_dir = 'must' if top == c else 'either' if top == c + 1 else 'stay'
-                bot_dir = 'must' if bottom == c + 1 else 'either' if bottom == c else 'stay'
-                if top_dir != 'stay' and bot_dir != 'stay':
-                    return []
-                if top_dir == 'must':
-                    return acd2(ni, top + 1, bottom, top_ch, bot_ch)
-                if top_dir == 'either':
-                    return (acd2(ni, top - 1, bottom, top_ch, bot_ch) +
-                            acd2(ni, top, bottom, top_ch + [ni], bot_ch))
-                if bot_dir == 'must':
-                    return acd2(ni, top, bottom - 1, top_ch, bot_ch)
-                if bot_dir == 'either':
-                    return (acd2(ni, top, bottom, top_ch, bot_ch + [ni]) +
-                            acd2(ni, top, bottom + 1, top_ch, bot_ch))
-                return acd2(ni, top, bottom, top_ch, bot_ch)
-
-            crossing_diffs = [acd2(k, b[k-1], b[k-1]+1, [], [])
-                              for k in range(1, len(b) + 1)]
-            cusp_diffs = []
-            for k in range(1, self.leg.num_cusps + 1):
-                ts = 2 * k - 1
-                cd = acd2(len(b) + 1, ts, ts + 1, [], [])
-                cd.append([])
-                cusp_diffs.append(cd)
-            self._differential = crossing_diffs + cusp_diffs
-
-        elif self.ring == GroundRing.ZLAMBDA:
+        if self.ring == GroundRing.ZLAMBDA:
             self._differential = self._z_diff()
 
         else:
@@ -2967,49 +2787,43 @@ class DGA:
 
     def check_d_squared(self) -> bool:
         """
-        Verify d² = 0.
-        Implemented for Z/2 and Z[λ]; raises NotImplementedError for Z/p.
+        Verify d² = 0, over any ring (Z[λ] exactly; Z/n mod n).
+
+        Expands ∂² via the graded Leibniz rule on self.differential (already
+        reduced mod n for Z/n rings, including Z/2): for each generator, for
+        every word in its differential and every chord position in that word,
+        substitute that chord's own differential and accumulate signed
+        monomial counts; d²=0 iff every count vanishes (mod n for Z/n, exactly
+        for Z[λ]). Reduction mod n commutes with this accumulation, so working
+        from the already-reduced differential and checking the final counts
+        mod n is equivalent to reducing at the end.
         """
-        if self.ring == GroundRing.Z2:
-            d = self.differential
-            for d_gen in d:
-                count = Counter()
-                for monomial in d_gen:
-                    for pos, gen in enumerate(monomial):
-                        prefix = monomial[:pos]
-                        suffix = monomial[pos + 1:]
-                        for d_term in d[gen - 1]:
-                            count[tuple(prefix + d_term + suffix)] += 1
-                if any(v % 2 != 0 for v in count.values()):
-                    return False
-            return True
+        d = self.differential
+        gr = self.gradings
+        n = None if self.ring == GroundRing.ZLAMBDA else self.ring.modulus
 
-        if self.ring == GroundRing.ZLAMBDA:
-            d = self.differential
-            gr = self.gradings
-
-            d_pairs = [list(poly.items()) for poly in d]
-            for pairs in d_pairs:
-                count: Dict[tuple, int] = {}
-                for word, coeff in pairs:
-                    for pos, gen in enumerate(word):
-                        if not isinstance(gen, int):
-                            continue  # ∂t_c = 0: only chord positions differentiate
-                        prefix = word[:pos]
-                        suffix = word[pos + 1:]
-                        right_sign = (-1) ** sum(
-                            _letter_grading(word[j], gr) for j in range(pos + 1, len(word))
-                        )
-                        for d_word, d_coeff in d_pairs[gen - 1]:
-                            new_word = _word_mul(_word_mul(prefix, d_word), suffix)
-                            count[new_word] = count.get(new_word, 0) + coeff * right_sign * d_coeff
+        d_pairs = [list(poly.items()) for poly in d]
+        for pairs in d_pairs:
+            count: Dict[tuple, int] = {}
+            for word, coeff in pairs:
+                for pos, gen in enumerate(word):
+                    if not isinstance(gen, int):
+                        continue  # ∂t_c = 0: only chord positions differentiate
+                    prefix = word[:pos]
+                    suffix = word[pos + 1:]
+                    right_sign = (-1) ** sum(
+                        _letter_grading(word[j], gr) for j in range(pos + 1, len(word))
+                    )
+                    for d_word, d_coeff in d_pairs[gen - 1]:
+                        new_word = _word_mul(_word_mul(prefix, d_word), suffix)
+                        count[new_word] = count.get(new_word, 0) + coeff * right_sign * d_coeff
+            if n is None:
                 if any(v != 0 for v in count.values()):
                     return False
-            return True
-
-        raise NotImplementedError(
-            f'check_d_squared not yet implemented for {self.ring}'
-        )
+            else:
+                if any(v % n != 0 for v in count.values()):
+                    return False
+        return True
 
     def _augmentation_system(self, zn_d, grading_mod: int, n: int,
                              lv: Optional[Dict[int, int]]) -> _AugSystem:
@@ -3062,12 +2876,11 @@ class DGA:
         self,
         grading_mod: int = 0,
         lambda_values: Optional[Dict[int, int]] = None,
-        algorithm: str = 'auto',
         max_search: Optional[int] = _USE_DEFAULT_AUG_LIMIT,
     ) -> List['Augmentation']:
         """
         All augmentations of this DGA over self.ring.
-        Cached per (grading_mod, lambda_values, algorithm).
+        Cached per (grading_mod, lambda_values).
 
         grading_mod: 0 = Z-graded, 1 = ungraded, n >= 2 = Z/n-graded.
         Requires grading_mod | 2*rot_c for every component (same condition as rulings).
@@ -3080,27 +2893,23 @@ class DGA:
         Override by passing e.g. lambda_values={0: 1} to fix lambda_0 = 1.
         Z/2 ignores lambda_values (only one unit: 1 = -1 mod 2).
 
-        algorithm: controls the search strategy.
-        - 'auto' (default): Z/2 uses constraint propagation (ac/aug_q); prime Z/p uses
-          linear pre-reduction + brute force; composite Z/n uses pure brute force.
-        - 'zn': forces the Z/n linear pre-reduction path for all rings, including Z/2
-          (useful for benchmarking the two Z/2 strategies against each other).
+        Uses linear pre-reduction (for prime rings, including Z/2) followed by
+        brute force over the remaining free variables -- the same algorithm for
+        every ring, 2 included (2 is just another prime; see
+        notes/z2_unification_plan.md for the earlier Z/2-specific code this
+        replaced).
 
         max_search: upper bound on the brute-force search-space size (number of
-        augmentation candidates to evaluate) after iterative linear pre-reduction.
-        For Z/2 this is 2^k (k free generators); for Z/n it is the product of
-        per-variable ranges over the free variables.  The cost per candidate is
-        roughly 18 ns (Z/2) or ~1 µs (Z/n for any prime n).  If the residual
-        space exceeds max_search, AugSearchLimitError is raised before any
-        brute-force work is done.  When omitted, resolves to the current value of
-        the module global DEFAULT_AUG_SEARCH_LIMIT (10**8) at call time, so
-        reassigning that global after import takes effect.  Pass max_search=None
+        augmentation candidates to evaluate) after iterative linear pre-reduction,
+        i.e. the product of per-variable ranges over the free variables. If the
+        residual space exceeds max_search, AugSearchLimitError is raised before
+        any brute-force work is done. When omitted, resolves to the current value
+        of the module global DEFAULT_AUG_SEARCH_LIMIT (10**8) at call time, so
+        reassigning that global after import takes effect. Pass max_search=None
         to disable the check entirely.
         """
         if max_search is _USE_DEFAULT_AUG_LIMIT:
             max_search = DEFAULT_AUG_SEARCH_LIMIT
-        if algorithm not in ('auto', 'zn'):
-            raise ValueError(f"algorithm must be 'auto' or 'zn', got {algorithm!r}")
         if self.ring == GroundRing.ZLAMBDA:
             raise NotImplementedError(
                 'Augmentations are not computed directly over Z[λ]. '
@@ -3124,41 +2933,9 @@ class DGA:
         else:
             lv = None  # Z/2: no lambda tracking needed
         lv_key = frozenset(lv.items()) if lv is not None else None
-        cache_key = (grading_mod, lv_key, algorithm)
+        cache_key = (grading_mod, lv_key)
         if cache_key not in self._augmentations_cache:
-            gr = self.gradings
             d = self.differential
-
-            def rmv(dd, z):
-                z_set = set(z)
-                return [[m for m in poly if not z_set.intersection(m)] for poly in dd]
-
-            def sub(dd, a):
-                a_set = set(a)
-                return [[[x for x in m if x not in a_set] for m in poly] for poly in dd]
-
-            def trim(dd):
-                def mod2(poly):
-                    cnt = Counter(tuple(sorted(m)) for m in poly)
-                    return [list(k) for k, v in cnt.items() if v % 2 == 1]
-                reduced = [mod2(poly) for poly in dd]
-                seen, result = set(), []
-                for poly in reduced:
-                    if not poly:
-                        continue
-                    key = frozenset(tuple(m) for m in poly)
-                    if key not in seen:
-                        seen.add(key)
-                        result.append(poly)
-                return result
-
-            def aug_q(dd, s):
-                s_set = set(s)
-                for poly in dd:
-                    subbed = [[x for x in m if x not in s_set] for m in poly]
-                    if sum(1 for m in subbed if not m) % 2 != 0:
-                        return False
-                return True
 
             def aug_zn(zn_d, n, lv_inner):
                 # grading_mod == 0 implies rot == 0 here (enforced by the domain
@@ -3222,94 +2999,14 @@ class DGA:
                         result.append(dict(assignment))
                 return result
 
-            if modulus == 2 and algorithm == 'auto':
-                # Iterative linear presolve over Z/2 before unit-propagation.
-                # grading_mod == 0 implies rot == 0 here (enforced by the domain
-                # check above), so no reduction mod 2*rot is ever needed.
-                _gr_eff = gr[:]
-
-                def _is_g0_z2(x): return x == 0 if grading_mod == 0 else x % grading_mod == 0
-                def _is_g1_z2(x):
-                    if grading_mod == 0: return x == 1
-                    if grading_mod == 1: return True
-                    return x % grading_mod == 1
-
-                _g0_z2 = [i + 1 for i, x in enumerate(_gr_eff) if _is_g0_z2(x)]
-                _g0s_z2 = set(_g0_z2)
-                _ps_conds = []
-                for _i, _x in enumerate(_gr_eff):
-                    if not _is_g1_z2(_x):
-                        continue
-                    _cnt = Counter(tuple(sorted(_m)) for _m in d[_i])
-                    _ps_conds.append([
-                        (_w, 1) for _w, _v in _cnt.items()
-                        if _v % 2 == 1 and all(_g in _g0s_z2 for _g in _w)
-                    ])
-                _ps = _iterative_presolve_zn(_ps_conds, _g0_z2, 2)
-                if _ps is None:
-                    raw = []
-                else:
-                    _pm, _free = _ps
-                    _pre_a0 = frozenset(
-                        _g for _g, (_v, _deps) in _pm.items()
-                        if isinstance(_g, int) and not _deps and _v == 0
-                    )
-                    _pre_a1 = frozenset(
-                        _g for _g, (_v, _deps) in _pm.items()
-                        if isinstance(_g, int) and not _deps and _v == 1
-                    )
-                    _pivot_dep = [
-                        (_g, _v, _deps) for _g, (_v, _deps) in _pm.items()
-                        if isinstance(_g, int) and _deps
-                    ]
-                    _free_int = [_g for _g in _free if isinstance(_g, int)]
-                    # Build aug_q conditions: grade-1 differentials with forced values
-                    # substituted in.  Filter monomials to grade-0 candidates only
-                    # (non-grade-0 generators are always 0 in any augmentation, so
-                    # monomials involving them can be dropped rather than carried
-                    # through the inner loop as dead weight).
-                    _grade1_i = [_i for _i, _x in enumerate(_gr_eff) if _is_g1_z2(_x)]
-                    _cand_set = _g0s_z2 - frozenset(_pre_a0)
-                    _pre_a1_set = frozenset(_pre_a1)
-                    _d_free = []
-                    for _i in _grade1_i:
-                        _p = [[_x for _x in _m if _x not in _pre_a1_set]
-                              for _m in d[_i] if all(_gx in _cand_set for _gx in _m)]
-                        _cnt2 = Counter(tuple(sorted(_m)) for _m in _p)
-                        _p_red = [list(_k) for _k, _v in _cnt2.items() if _v % 2 == 1]
-                        if _p_red:
-                            _d_free.append(_p_red)
-                    search_size = 1 << len(_free_int)
-                    self._aug_search_size_cache[cache_key] = search_size
-                    if max_search is not None and search_size > max_search:
-                        raise AugSearchLimitError(
-                            f"Z/2 augmentation search space after constraint propagation "
-                            f"is 2^{len(_free_int)} = {search_size:,}, which exceeds "
-                            f"max_search={max_search:,}. Pass max_search=None to disable."
-                        )
-                    raw = []
-                    for sz in range(len(_free_int) + 1):
-                        for subset in combinations(_free_int, sz):
-                            subset_set = set(subset)
-                            extra = [
-                                _g for _g, _cv, _deps in _pivot_dep
-                                if ((
-                                    _cv + sum(
-                                        _nc * (1 if _fk in subset_set else 0)
-                                        for _nc, _fk in _deps if isinstance(_fk, int)
-                                    )
-                                ) % 2) == 1
-                            ]
-                            s = sorted(list(subset) + extra)
-                            if aug_q(_d_free, s):
-                                raw.append(sorted(list(_pre_a1) + s))
-            else:
-                d_zn = (
-                    [{k: 1 for k, v in Counter(tuple(m) for m in poly).items() if v % 2 == 1}
-                     for poly in d]
-                    if modulus == 2 else d
-                )
-                raw = aug_zn(d_zn, modulus, lv)
+            raw = aug_zn(d, modulus, lv)
+            if modulus == 2:
+                # Preserve the established Z/2 Augmentation.data format (a
+                # sorted list of generators sent to 1) rather than the general
+                # {gen: value} dict -- a public-API/format choice, independent
+                # of the (now-unified) search algorithm.
+                raw = [sorted(g for g, v in a.items() if isinstance(g, int) and v == 1)
+                       for a in raw]
             self._augmentations_cache[cache_key] = [
                 Augmentation(a, self, grading_mod) for a in raw
             ]
@@ -3399,20 +3096,18 @@ class DGA:
 
         # Reuse an existing augmentations() enumeration under this convention:
         # return any one (the first), or None if it was certified empty, without
-        # searching or simplifying. Both algorithm keys map to the same set.
-        for algo in ('auto', 'zn'):
-            cached = self._augmentations_cache.get((grading_mod, lv_key, algo))
-            if cached is not None:
-                return cached[0] if cached else None
+        # searching or simplifying.
+        cached = self._augmentations_cache.get((grading_mod, lv_key))
+        if cached is not None:
+            return cached[0] if cached else None
 
         def _record_empty():
             # one_aug returns None only from a *complete* search (hitting max_nodes
-            # raises instead), so None certifies no augmentation exists. Record that
-            # in augmentations()'s cache under both algorithm keys, so a later
-            # augmentations() call returns [] at once -- even on a diagram whose
-            # brute force would exceed max_search.
-            for algo in ('auto', 'zn'):
-                self._augmentations_cache.setdefault((grading_mod, lv_key, algo), [])
+            # raises instead), so None certifies no augmentation exists. Record
+            # that in augmentations()'s cache, so a later augmentations() call
+            # returns [] at once -- even on a diagram whose brute force would
+            # exceed max_search.
+            self._augmentations_cache.setdefault((grading_mod, lv_key), [])
 
         if simplify:
             B = self.simplify()
@@ -3424,11 +3119,7 @@ class DGA:
             return B.pullback_augmentation(found)
 
         # --- search self directly (simplify=False) ---
-        d = self.differential
-        zn_d = ([{k: 1 for k, v in Counter(tuple(m) for m in poly).items()
-                  if v % 2 == 1} for poly in d]
-                if self.ring == GroundRing.Z2 else d)
-
+        zn_d = self.differential
         sysm = self._augmentation_system(zn_d, grading_mod, n, lv)
         conditions = sysm.conditions
         var_ranges = sysm.var_ranges
@@ -3568,6 +3259,11 @@ class DGA:
             for mono in poly:
                 expanded = [[]]
                 for x in mono:
+                    if isinstance(x, tuple):
+                        # Basepoint letter ('lambda', c, k): Z/2's only unit is
+                        # 1, so it always evaluates to 1 and drops out of the
+                        # word entirely (not a literal element, not a choice).
+                        continue
                     if x in aug_set:
                         expanded = [e + [x] for e in expanded] + [e for e in expanded]
                     else:
@@ -3586,12 +3282,19 @@ class DGA:
         single-aug)."""
         d = self.differential
         aug0_set, aug1_set = set(aug0.data), set(aug1.data)
+        # Basepoint letters ('lambda', c, k) always evaluate to 1 (Z/2's only
+        # unit), so they trivially satisfy the "sent to 1" condition on either
+        # side without being chord generators themselves.
+        def _ok(g, s):
+            return isinstance(g, tuple) or g in s
         result = []
         for poly in d:
             cnt = Counter()
             for mono in poly:
                 for i, x in enumerate(mono):
-                    if all(g in aug0_set for g in mono[:i]) and all(g in aug1_set for g in mono[i + 1:]):
+                    if isinstance(x, tuple):
+                        continue
+                    if all(_ok(g, aug0_set) for g in mono[:i]) and all(_ok(g, aug1_set) for g in mono[i + 1:]):
                         cnt[x] += 1
             result.append([[x] for x, v in cnt.items() if v % 2 == 1])
         return result
@@ -3601,33 +3304,27 @@ class DGA:
         ld_out = {i + 1: frozenset(x for m in poly for x in m) for i, poly in enumerate(ld)}
         return _lin_diff_mat_f2(self._gens_spaces[which - 1], self._gens_spaces[which], ld_out)
 
-    def _dim_homology_z2(self, place: int, ld: List) -> int:
-        """Dimension of Z/2 linearized homology at grading position place (1-indexed in _gens_spaces)."""
-        def nullity_f2(mat, ncols):
-            if not mat:
-                return ncols  # zero map into empty space; full domain is the kernel
-            if not mat[0]:
-                return 0
-            return ncols - _rank_f2(mat)
-
-        gs = self._gens_spaces
-        num = len(gs)
-        if num == 1:
-            return len(gs[0])
-        if place == 1:
-            return nullity_f2(self._diff_matrix_f2(1, ld), len(gs[0]))
-        if place == num:
-            return len(gs[num - 1]) - _rank_f2(self._diff_matrix_f2(num - 1, ld))
-        return (nullity_f2(self._diff_matrix_f2(place, ld), len(gs[place - 1])) -
-                _rank_f2(self._diff_matrix_f2(place - 1, ld)))
+    def _z2_aug_dict(self, data) -> dict:
+        """Normalize a Z/2 Augmentation.data value -- a sorted list of
+        generators sent to 1 (the established public format; see
+        DGA.augmentations) -- to a {gen: value} dict, with every ('lambda', c)
+        key sent to the ring's only unit, 1 (Z/2 has no other choice). Lets
+        the general Zn(p) homology/cohomology/homotopy code (which expects
+        dict-style .get/[] access, like every other Z/n) treat Z/2 uniformly,
+        without changing Z/2's public Augmentation.data format."""
+        d = {g: 1 for g in data}
+        for c in range(self.num_components):
+            d[('lambda', c)] = 1
+        return d
 
     def _dim_homology_zn(self, place: int, aug0: 'Augmentation', aug1: 'Augmentation') -> int:
         """Dimension of Z/n bilinearized homology (w.r.t. the ordered pair
         (aug0, aug1)) at grading position place (1-indexed in _gens_spaces).
         aug0=aug1 recovers the single-augmentation linearized homology."""
         zn_d = self.differential
-        aug0_dict, aug1_dict = aug0.data, aug1.data
-        n = self.ring.modulus
+        aug0_dict = self._z2_aug_dict(aug0.data) if self.ring == GroundRing.Z2 else aug0.data
+        aug1_dict = self._z2_aug_dict(aug1.data) if self.ring == GroundRing.Z2 else aug1.data
+        n = 2 if self.ring == GroundRing.Z2 else self.ring.modulus
         if not _is_prime(n):
             raise NotImplementedError(
                 f'Linearized homology dimensions require a field coefficient ring; '
@@ -3663,15 +3360,12 @@ class DGA:
         """
         Dimension of homology at grading position place, with respect to aug0
         (linearized) or the ordered pair (aug0, aug1) (bilinearized) when aug1
-        is given.  Dispatches to _dim_homology_z2 or _dim_homology_zn depending
-        on self.ring.
+        is given. Same _dim_homology_zn computation for every ring, Z/2
+        included (2 is just another prime).
         """
         if aug1 is None:
             aug1 = aug0
-        if self.ring == GroundRing.Z2:
-            return self._dim_homology_z2(place, self._bilin_diff_f2(aug0, aug1))
-        else:
-            return self._dim_homology_zn(place, aug0, aug1)
+        return self._dim_homology_zn(place, aug0, aug1)
 
     def _lin_hom_as_dict(self, aug0: 'Augmentation', aug1: 'Augmentation',
                           grading_mod: int) -> Dict[int, int]:
@@ -3689,38 +3383,9 @@ class DGA:
         gr = self.gradings
         n = grading_mod
 
-        if self.ring == GroundRing.Z2:
-            if n == 0:
-                gs = self._gens_spaces
-                max_g = max(gr)
-                ld = self._bilin_diff_f2(aug0, aug1)
-                result: Dict[int, int] = {}
-                for k in range(1, len(gs) + 1):
-                    dim = self._dim_homology_z2(k, ld)
-                    if dim:
-                        result[max_g - k + 1] = dim
-                return result
-
-            # Group 1-indexed generators by grade mod n.
-            from collections import defaultdict
-            spaces: Dict[int, List[int]] = defaultdict(list)
-            for i, g in enumerate(gr):
-                spaces[g % n].append(i + 1)
-
-            ld = self._bilin_diff_f2(aug0, aug1)
-            ld_out = {i + 1: frozenset(x for m in poly for x in m)
-                      for i, poly in enumerate(ld)}
-            result = {}
-            for j in list(spaces):
-                mat_out = _lin_diff_mat_f2(spaces[j % n], spaces[(j - 1) % n], ld_out)
-                mat_in  = _lin_diff_mat_f2(spaces[(j + 1) % n], spaces[j % n], ld_out)
-                dim = (len(spaces[j]) - _rank_f2(mat_out) - _rank_f2(mat_in))
-                if dim:
-                    result[j] = dim
-            return result
-
-        # Z/n: one loop shared by grading_mod=0 and grading_mod>=1 -- grading_mod=0
-        # keys spaces by literal grade (no wraparound, contiguous over the full
+        # One loop for every ring (Z/2 included -- 2 is just another prime) and
+        # for grading_mod=0 and grading_mod>=1 alike -- grading_mod=0 keys
+        # spaces by literal grade (no wraparound, contiguous over the full
         # [min_g, max_g] range so interior gaps still appear as empty spaces);
         # grading_mod=n wraps keys mod n. A neighbor grade absent from spaces
         # (out of range, or an empty gap) contributes an empty domain/range to
@@ -3744,8 +3409,12 @@ class DGA:
                 return g % n
 
         zn_d = self.differential
-        aug0_dict, aug1_dict = aug0.data, aug1.data
-        p = self.ring.modulus
+        if self.ring == GroundRing.Z2:
+            aug0_dict, aug1_dict = self._z2_aug_dict(aug0.data), self._z2_aug_dict(aug1.data)
+            p = 2
+        else:
+            aug0_dict, aug1_dict = aug0.data, aug1.data
+            p = self.ring.modulus
         result = {}
         for j in list(spaces):
             mat_out = _bilin_diff_mat_zp(spaces[j], spaces.get(grade_key(j - 1), []),
@@ -4185,27 +3854,17 @@ class DGA:
         g_minus1 = [i + 1 for i, x in enumerate(gr) if is_grade(x, -1)]
 
         if self.ring == GroundRing.Z2:
-            aug0_set, aug1_set = set(aug0.data), set(aug1.data)
-            b = [(1 if j in aug0_set else 0) ^ (1 if j in aug1_set else 0) for j in g0]
-            if not g_minus1:
-                return not any(b)
-            ld = self._bilin_diff_f2(aug0, aug1)
-            mat = []
-            for j in g0:
-                survivors = {c for [c] in ld[j - 1]}
-                mat.append([1 if c in survivors else 0 for c in g_minus1])
-            # rows = G_0 (equations), columns = G_{-1} (unknowns): the usual
-            # layout, so the augmented system appends b as an extra column.
-            augmented = [row + [bj] for row, bj in zip(mat, b)]
-            return _rank_f2(mat) == _rank_f2(augmented)
+            aug0_dict, aug1_dict = self._z2_aug_dict(aug0.data), self._z2_aug_dict(aug1.data)
+            p = 2
+        else:
+            aug0_dict, aug1_dict = aug0.data, aug1.data
+            p = self.ring.modulus
+            # Basepoint agreement (Z/2's normalized dict always agrees, since
+            # every component is forced to the ring's only unit).
+            for c in range(self.num_components):
+                if aug0_dict[('lambda', c)] != aug1_dict[('lambda', c)]:
+                    return False
 
-        # Basepoint agreement (Z/2 has no λ at all, handled above).
-        for c in range(self.num_components):
-            if aug0.data[('lambda', c)] != aug1.data[('lambda', c)]:
-                return False
-
-        p = self.ring.modulus
-        aug0_dict, aug1_dict = aug0.data, aug1.data
         b = [(aug0_dict.get(j, 0) - aug1_dict.get(j, 0)) % p for j in g0]
         if not g_minus1:
             return not any(b)
@@ -4244,22 +3903,24 @@ class DGA:
                 f"{pair_count:,} solvability tests, which exceeds "
                 f"max_search={max_search:,}. Pass max_search=None to disable."
             )
-        parent = list(range(k))
-
-        def find(i: int) -> int:
-            while parent[i] != i:
-                i = parent[i]
-            return i
-
-        for i in range(k):
-            for j in range(i + 1, k):
-                if find(i) != find(j) and self.aug_homotopic(augs[i], augs[j], grading_mod):
-                    parent[find(i)] = find(j)
-
-        classes: Dict[int, List['Augmentation']] = {}
-        for i in range(k):
-            classes.setdefault(find(i), []).append(augs[i])
-        return list(classes.values())
+        # Classify by testing each augmentation against one representative per
+        # existing class, not against every other augmentation. aug_homotopic is
+        # an equivalence relation (transitive -- see test_equivalence_relation),
+        # so a match against a class's representative places the augmentation in
+        # that class. This is O(k * #classes) solvability tests rather than the
+        # O(k^2) of the all-pairs union-find it replaces, whose find()-based
+        # short-circuit only skipped *within*-class pairs -- every cross-class
+        # pair still ran a (failing) aug_homotopic test. For mK3_1 gm=1 that is
+        # ~810*30 vs ~810^2/2, a >10x drop in solvability tests.
+        classes: List[List['Augmentation']] = []
+        for aug in augs:
+            for cls in classes:
+                if self.aug_homotopic(aug, cls[0], grading_mod):
+                    cls.append(aug)
+                    break
+            else:
+                classes.append([aug])
+        return classes
 
     def aug_count(self, grading_mod: int = 0) -> float:
         """
@@ -4317,16 +3978,8 @@ class DGA:
         def format_word(word) -> str:
             return " * ".join(format_letter(g) for g in word) if word else "1"
 
-        if self.ring == GroundRing.Z2:
-            for i, poly in enumerate(self.differential):
-                terms = ' + '.join(
-                    '1' if not m else ' * '.join(self._gen_label(g) for g in m)
-                    for m in poly
-                ) or '0'
-                print(f'  d({self._gen_label(i + 1)}) = {terms}')
-        elif self.ring == GroundRing.ZLAMBDA:
-            # cast: differential is List[Dict] here but typed as List[List] for Z/2 compatibility
-            for i, poly_dict in enumerate(cast(list[dict[Any, Any]], self.differential)):
+        if self.ring == GroundRing.ZLAMBDA:
+            for i, poly_dict in enumerate(self.differential):
                 if not poly_dict:
                     entry = "0"
                 else:
@@ -4341,8 +3994,9 @@ class DGA:
                     entry = " + ".join(terms) if terms else "0"
                 print(f'  d({self._gen_label(i + 1)}) = {entry}')
         else:
-            # Z/n: same dict format as ZLAMBDA; coefficients are non-negative mod n
-            for i, poly_dict in enumerate(cast(list[dict[Any, Any]], self.differential)):
+            # Z/n (including Z/2): same dict format as ZLAMBDA; coefficients
+            # are non-negative mod n (for Z/2 always 0 or 1)
+            for i, poly_dict in enumerate(self.differential):
                 if not poly_dict:
                     entry = "0"
                 else:
@@ -4382,12 +4036,8 @@ class DGA:
         """
         base_names = (self.names if self.names is not None
                       else [f'a[{i + 1}]' for i in range(len(self.gradings))])
-        if self.ring == GroundRing.Z2:
-            new_gradings, new_diff, new_names, remap, proj = _simplify_z2_diff(
-                self.differential, self.gradings, base_names, verbose=verbose)
-        else:
-            new_gradings, new_diff, new_names, remap, proj = _simplify_dict_diff(
-                self.differential, self.gradings, self.ring, base_names, verbose=verbose)
+        new_gradings, new_diff, new_names, remap, proj = _simplify_dict_diff(
+            self.differential, self.gradings, self.ring, base_names, verbose=verbose)
         result = DGA.abstract(
             gradings=new_gradings,
             differential=new_diff,
@@ -4587,43 +4237,12 @@ class Augmentation:
         result = []
 
         if ring == GroundRing.Z2:
-            ld = self.dga._bilin_diff_f2(self, other)
-            for k in range(1, n_spaces + 1):
-                space = gs[k - 1]
-                if not space:
-                    result.append([])
-                    continue
-                # Kernel of outgoing differential
-                if k == n_spaces or not gs[k]:
-                    ker_basis = [[1 if i == j else 0 for j in range(len(space))]
-                                 for i in range(len(space))]
-                else:
-                    mat_k = self.dga._diff_matrix_f2(k, ld)
-                    if mat_k and mat_k[0]:
-                        ker_basis = _null_space_f2(mat_k)
-                    else:
-                        ker_basis = [[1 if i == j else 0 for j in range(len(space))]
-                                     for i in range(len(space))]
-                # Image of incoming differential (columns of mat_{k-1})
-                if k == 1 or not gs[k - 2]:
-                    im_vecs = []
-                else:
-                    mat_in = self.dga._diff_matrix_f2(k - 1, ld)
-                    if mat_in and mat_in[0]:
-                        n_cols = len(mat_in[0])
-                        im_vecs = [[mat_in[r][c] for r in range(len(mat_in))]
-                                   for c in range(n_cols)]
-                    else:
-                        im_vecs = []
-                # Homology = ker / im
-                hom_vecs = _quotient_basis_f2(ker_basis, im_vecs, len(space))
-                cohom = [[(space[i], v) for i, v in enumerate(vec) if v] for vec in hom_vecs]
-                result.append([c for c in cohom if c])
-            return result
-
-        p = ring.modulus
+            p = 2
+            self_dict, other_dict = self.dga._z2_aug_dict(self.data), self.dga._z2_aug_dict(other.data)
+        else:
+            p = ring.modulus
+            self_dict, other_dict = self.data, other.data
         zn_d = self.dga.differential
-        self_dict, other_dict = self.data, other.data
         for k in range(1, n_spaces + 1):
             space = gs[k - 1]
             if not space:
@@ -4751,11 +4370,16 @@ class Augmentation:
                 dual_co_basis.append([space[i] for i in range(n_k) if dv[i]])
 
         # Precompute: ordered pair (a,b) → generators whose d2 contains (a,b).
+        # DGA.differential's word order is the reverse of the m2 formula's
+        # left-to-right product convention (see notes/z2_unification_plan.md
+        # and check_d_squared's suffix-graded sign -- the internal word order
+        # is consistently the opposite-algebra one), so a 2-letter monomial
+        # (x, y) here encodes the pair (y, x) for m2 purposes.
         pair_to_gens: Dict[tuple, List[int]] = {}
         for i, poly in enumerate(double_diff):
             for m in poly:
                 if len(m) == 2:
-                    pair_to_gens.setdefault((m[0], m[1]), []).append(i + 1)
+                    pair_to_gens.setdefault((m[1], m[0]), []).append(i + 1)
 
         def decode_product(result_gens):
             """Decode m2 output via Kronecker pairing with the chain-cycle co_basis.

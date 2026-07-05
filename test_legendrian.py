@@ -50,11 +50,22 @@ THREE_COPY_UNKNOT = [2, 4, 3, 3, 4, 2]
 THREE_COPY_MASLOV = [0, 0, 0]
 
 
+def _z2_letter_survives(letter, s) -> bool:
+    """True iff `letter` evaluates to 1 under the Z/2 augmentation whose
+    surviving generators are `s`: a chord survives iff it's in s; a basepoint
+    power ('lambda', c, k) always survives (Z/2's only unit is 1, so
+    1**k == 1 regardless of k) -- these appear in the differential's word-dict
+    format (every ring, including Z/2, since the Z2-unification; see
+    notes/z2_unification_plan.md) even though Z/2 never needs to distinguish
+    lambda values."""
+    return True if isinstance(letter, tuple) else letter in s
+
+
 def _is_valid_z2_aug(aug):
     """Check that aug satisfies ε ∘ d = 0 over Z/2 on its DGA."""
     s = set(aug.data)
     for poly in aug.dga.differential:
-        if sum(1 for mono in poly if all(g in s for g in mono)) % 2 != 0:
+        if sum(1 for mono in poly if all(_z2_letter_survives(g, s) for g in mono)) % 2 != 0:
             return False
     return True
 
@@ -69,7 +80,10 @@ def _find_dga_bijection_z2(dga, target):
     for i, monomials in enumerate(dga.differential):
         counts = {}
         for mono in monomials:
-            key = frozenset(mono)
+            # Basepoint letters ('lambda', c, k) always survive (Z/2's only
+            # unit is 1) and aren't subject to generator relabeling, so drop
+            # them from the structural signature -- see _z2_letter_survives.
+            key = frozenset(g for g in mono if isinstance(g, int))
             counts[key] = (counts.get(key, 0) + 1) % 2
         our[i + 1] = frozenset(k for k, v in counts.items() if v == 1)
 
@@ -228,15 +242,19 @@ class TestDifferential:
 
     def test_trefoil_diff_crossings_zero(self):
         d = Leg(TREFOIL).dga().differential
-        assert d[0] == []
-        assert d[1] == []
-        assert d[2] == []
+        assert d[0] == {}
+        assert d[1] == {}
+        assert d[2] == {}
 
     def test_trefoil_diff_cusp(self):
-        """d(a4) = a1*a2*a3 + a3 + a1 + 1 (as a set of monomials, mod 2)."""
+        """d(a4) = a1*a2*a3 + a3 + a1 + 1, as a set of monomials mod 2 -- word
+        order (3,2,1) here matches the word-order convention DGA.differential
+        uses uniformly for every ring (see notes/z2_unification_plan.md); it's
+        a convention choice, not a content difference (same generators/degree
+        either way, and check_d_squared confirms d^2=0)."""
         d = Leg(TREFOIL).dga().differential
         terms = frozenset(tuple(m) for m in d[3])
-        assert terms == frozenset([(1, 2, 3), (3,), (1,), ()])
+        assert terms == frozenset([(3, 2, 1), (3,), (1,), ()])
 
 
 
@@ -252,7 +270,8 @@ class TestAugmentations:
         d = augm.dga.differential
         eps_set = set(augm.data)
         for poly in d:
-            if sum(1 for mono in poly if all(x in eps_set for x in mono)) % 2 != 0:
+            if sum(1 for mono in poly
+                   if all(_z2_letter_survives(x, eps_set) for x in mono)) % 2 != 0:
                 return False
         return True
 
@@ -889,9 +908,9 @@ class TestBilinHom:
         word format preserves (the two differ as words)."""
         b1, b2, b3 = 1, 2, 3
         diff = [
-            [], [], [],                              # d(b1), d(b2), d(b3) = 0
-            [[], [b1], [b3], [b1, b2, b3]],          # d(a1)
-            [[], [b1], [b3], [b3, b2, b1]],          # d(a2)
+            {}, {}, {},                                          # d(b1), d(b2), d(b3) = 0
+            {(): 1, (b1,): 1, (b3,): 1, (b1, b2, b3): 1},          # d(a1)
+            {(): 1, (b1,): 1, (b3,): 1, (b3, b2, b1): 1},          # d(a2)
         ]
         dga = DGA.abstract(gradings=[0, 0, 0, 1, 1], differential=diff,
                            ring=GroundRing.Z2, rot=0, num_components=1)
@@ -915,11 +934,11 @@ class TestBilinHom:
         LCH^{eps_i,eps_j} = Z2[0] for i != j; pairwise non-homotopic."""
         b5, b6, b7, b8, b9 = 1, 2, 3, 4, 5
         diff = [
-            [], [], [], [], [],                                  # d(b5..b9) = 0
-            [[], [b7], [b7, b6, b5], [b5], [b9, b8, b5]],         # d(a1)
-            [[], [b9], [b5, b6, b9]],                             # d(a2)
-            [[], [b8, b7]],                                       # d(a3)
-            [[], [b8, b9]],                                       # d(a4)
+            {}, {}, {}, {}, {},                                                  # d(b5..b9) = 0
+            {(): 1, (b7,): 1, (b7, b6, b5): 1, (b5,): 1, (b9, b8, b5): 1},         # d(a1)
+            {(): 1, (b9,): 1, (b5, b6, b9): 1},                                   # d(a2)
+            {(): 1, (b8, b7): 1},                                                 # d(a3)
+            {(): 1, (b8, b9): 1},                                                 # d(a4)
         ]
         dga = DGA.abstract(gradings=[0, 0, 0, 0, 0, 1, 1, 1, 1], differential=diff,
                            ring=GroundRing.Z2, rot=0, num_components=1)
@@ -1027,9 +1046,9 @@ class TestAugHomotopy:
         5 singleton classes."""
         b1, b2, b3 = 1, 2, 3
         diff = [
-            [], [], [],
-            [[], [b1], [b3], [b1, b2, b3]],
-            [[], [b1], [b3], [b3, b2, b1]],
+            {}, {}, {},
+            {(): 1, (b1,): 1, (b3,): 1, (b1, b2, b3): 1},
+            {(): 1, (b1,): 1, (b3,): 1, (b3, b2, b1): 1},
         ]
         dga = DGA.abstract(gradings=[0, 0, 0, 1, 1], differential=diff,
                            ring=GroundRing.Z2, rot=0, num_components=1)
@@ -1044,11 +1063,11 @@ class TestAugHomotopy:
         3 singleton classes."""
         b5, b6, b7, b8, b9 = 1, 2, 3, 4, 5
         diff = [
-            [], [], [], [], [],
-            [[], [b7], [b7, b6, b5], [b5], [b9, b8, b5]],
-            [[], [b9], [b5, b6, b9]],
-            [[], [b8, b7]],
-            [[], [b8, b9]],
+            {}, {}, {}, {}, {},
+            {(): 1, (b7,): 1, (b7, b6, b5): 1, (b5,): 1, (b9, b8, b5): 1},
+            {(): 1, (b9,): 1, (b5, b6, b9): 1},
+            {(): 1, (b8, b7): 1},
+            {(): 1, (b8, b9): 1},
         ]
         dga = DGA.abstract(gradings=[0, 0, 0, 0, 0, 1, 1, 1, 1], differential=diff,
                            ring=GroundRing.Z2, rot=0, num_components=1)
@@ -1075,7 +1094,7 @@ class TestAugHomotopy:
     def test_negative_control_z2(self):
         """Same shape as test_negative_control_zp, over Z/2 (the
         _bilin_diff_f2-based code path, not _homotopy_mat_zp)."""
-        diff = [[[3]], [[3]], []]
+        diff = [{(3,): 1}, {(3,): 1}, {}]
         dga = DGA.abstract(gradings=[0, 0, -1], differential=diff,
                            ring=GroundRing.Z2, rot=0, num_components=1)
         e0 = Augmentation([], dga, grading_mod=0)
@@ -1704,13 +1723,14 @@ class TestCheckDSquared:
 
     def test_noncommutativity_detected(self):
         """
-        Replacing [7,2,4] with [4,2,7] in d(gen 8) of M52_A breaks d^2=0.
+        Reversing the word (4,2,7) to (7,2,4) in d(gen 8) of M52_A breaks d^2=0.
         The monomials differ only in order, which matters in the noncommutative algebra.
         """
         k = Leg(M52_A)
         d_bad = copy.deepcopy(k.dga().differential)
         poly = d_bad[7]
-        poly[poly.index([7, 2, 4])] = [4, 2, 7]
+        assert (4, 2, 7) in poly and (7, 2, 4) not in poly
+        poly[(7, 2, 4)] = poly.pop((4, 2, 7))
         assert k.dga().check_d_squared(), "original should satisfy d^2 = 0"
         bad_dga = DGA(k, GroundRing.Z2)
         bad_dga._differential = d_bad
@@ -1972,8 +1992,8 @@ class TestDGASimplify:
         )
         s = dga.simplify()  # must not raise KeyError
         assert len(s.gradings) == len(dga.gradings)  # no eligible pivot -> no-op
-        # Same structure over Z/2 (list-of-monomials path).
-        diff_z2 = [[[2], [3, 1]], [], [], [[3, 2]]]
+        # Same structure over Z/2 (word-dict format, same as every ring).
+        diff_z2 = [{(2,): 1, (3, 1): 1}, {}, {}, {(3, 2): 1}]
         dga2 = DGA.abstract(
             gradings=[2, 1, 1, 2], differential=diff_z2,
             ring=GroundRing.Z2, rot=0, num_components=1,
@@ -2037,7 +2057,7 @@ class TestPullbackAugmentation:
         # gens a=1, b=2, y=3 (deg 0), x=4 (deg 1); d(x) = y + a*b.
         dga = DGA.abstract(
             gradings=[0, 0, 0, 1],
-            differential=[[], [], [], [[3], [1, 2]]],
+            differential=[{}, {}, {}, {(3,): 1, (1, 2): 1}],
             ring=GroundRing.Z2, rot=0, num_components=1, names=['a', 'b', 'y', 'x'],
         )
         s = dga.simplify()
@@ -2331,9 +2351,11 @@ class TestNotImplemented:
         with pytest.raises(NotImplementedError):
             Leg(TREFOIL).dga('Zlambda').aug_count()
 
-    def test_check_d_squared_zn_raises(self):
-        with pytest.raises(NotImplementedError):
-            Leg(TREFOIL).dga(GroundRing.Zn(3)).check_d_squared()
+    def test_check_d_squared_zn_no_longer_raises(self):
+        """check_d_squared works over any Z/n now (a side effect of unifying
+        Z/2 onto the general word-based Leibniz expansion also removed the
+        old Z/p restriction; see notes/z2_unification_plan.md)."""
+        assert Leg(TREFOIL).dga(GroundRing.Zn(3)).check_d_squared()
 
     def test_aug_lin_hom_zlambda_raises(self):
         k = Leg(TREFOIL)
@@ -3131,8 +3153,21 @@ def _ref_aug_zn(zn_d, grading_mod, n, num_comp, lv_inner, gr, r):
 
 
 def _ref_augmentations_z2(dga, grading_mod=0):
-    """Run the reference Z/2 pipeline; return list of sorted generator-index lists."""
-    d = dga.differential
+    """Run the reference Z/2 pipeline; return list of sorted generator-index lists.
+
+    dga.differential is the general word-dict format (every ring, including
+    Z/2, since the Z2-unification -- see notes/z2_unification_plan.md); this
+    reference implementation predates that and works on the older Z/2
+    monomial-list format (chord indices only, no basepoint letters -- Z/2
+    never needed them, since its only unit is 1), so convert here. Z/2's
+    surviving dict entries always have coefficient 1 (0-entries are dropped);
+    basepoint letters ('lambda', c, k) always evaluate to 1 for Z/2, so
+    dropping them from a word is exact, not an approximation (a word that was
+    purely basepoint letters becomes the empty/constant monomial, exactly
+    matching the old convention).
+    """
+    d = [[[g for g in word if isinstance(g, int)] for word in poly]
+         for poly in dga.differential]
     gr = dga.leg.grading
     r = dga.leg.rot
     aQ, a1, a0, d_red = _ref_ac(d, grading_mod, gr, r)
@@ -3204,21 +3239,6 @@ class TestAugReferenceImpl:
     def test_zn_set_matches_reference(self, name, dga, gm, lv):
         prod = {frozenset(a.data.items()) for a in dga.augmentations(grading_mod=gm, lambda_values=lv)}
         ref  = {frozenset(d.items())      for d  in _ref_augmentations_zn(dga, grading_mod=gm, lambda_values=lv)}
-        assert prod == ref
-
-    # algorithm='zn' on Z/2 DGAs: new linear-presolve path should match old ac/aug_q path.
-    @pytest.mark.parametrize('name,dga', _AUG_Z2_CASES, ids=[c[0] for c in _AUG_Z2_CASES])
-    def test_z2_zn_path_count_matches_reference(self, name, dga):
-        prod = dga.augmentations(algorithm='zn')
-        ref  = _ref_augmentations_z2(dga)
-        assert len(prod) == len(ref)
-
-    @pytest.mark.parametrize('name,dga', _AUG_Z2_CASES, ids=[c[0] for c in _AUG_Z2_CASES])
-    def test_z2_zn_path_set_matches_reference(self, name, dga):
-        # Z/2 augmentations via algorithm='zn' return dicts; convert to frozensets of gen keys with value 1.
-        prod = {frozenset(k for k, v in a.data.items() if isinstance(k, int) and v == 1)
-                for a in dga.augmentations(algorithm='zn')}
-        ref  = {frozenset(raw) for raw in _ref_augmentations_z2(dga)}
         assert prod == ref
 
 
@@ -3440,15 +3460,6 @@ class TestAugReferenceBulk:
         assert len(prod) == len(ref)
         assert {frozenset(a.data) for a in prod} == {frozenset(r) for r in ref}
 
-    @pytest.mark.parametrize('dga2,dga3,gm', _KNOT_AUG_CASES, ids=_KNOT_AUG_IDS)
-    def test_knot_z2_zn_path_matches_reference(self, dga2, dga3, gm):
-        prod = dga2.augmentations(grading_mod=gm, algorithm='zn')
-        ref  = _ref_augmentations_z2(dga2, grading_mod=gm)
-        assert len(prod) == len(ref)
-        prod_set = {frozenset(k for k, v in a.data.items() if isinstance(k, int) and v == 1)
-                    for a in prod}
-        assert prod_set == {frozenset(r) for r in ref}
-
     @pytest.mark.parametrize('dga2,dga3,gm', _Z3_KNOT_AUG_CASES, ids=_Z3_KNOT_AUG_IDS)
     def test_knot_z3_matches_reference(self, dga2, dga3, gm):
         prod = dga3.augmentations(grading_mod=gm)
@@ -3464,15 +3475,6 @@ class TestAugReferenceBulk:
         ref  = _ref_augmentations_z2(dga2, grading_mod=gm)
         assert len(prod) == len(ref)
         assert {frozenset(a.data) for a in prod} == {frozenset(r) for r in ref}
-
-    @pytest.mark.parametrize('dga2,dga3,gm', _LINK_AUG_CASES, ids=_LINK_AUG_IDS)
-    def test_link_z2_zn_path_matches_reference(self, dga2, dga3, gm):
-        prod = dga2.augmentations(grading_mod=gm, algorithm='zn')
-        ref  = _ref_augmentations_z2(dga2, grading_mod=gm)
-        assert len(prod) == len(ref)
-        prod_set = {frozenset(k for k, v in a.data.items() if isinstance(k, int) and v == 1)
-                    for a in prod}
-        assert prod_set == {frozenset(r) for r in ref}
 
     @pytest.mark.parametrize('dga2,dga3,gm', _Z3_LINK_AUG_CASES, ids=_Z3_LINK_AUG_IDS)
     def test_link_z3_matches_reference(self, dga2, dga3, gm):
@@ -3738,7 +3740,7 @@ class TestOneAug:
         # It genuinely reads the cache: overwrite the cached list with a sentinel
         # under one_aug's key (knot λ→−1 = 2 mod 3) and get that object back.
         sentinel = Augmentation({1: 0, ('lambda', 0): 2}, dga, 0)
-        dga._augmentations_cache[(0, frozenset({(0, 2)}), 'auto')] = [sentinel]
+        dga._augmentations_cache[(0, frozenset({(0, 2)}))] = [sentinel]
         assert dga.one_aug(simplify=False) is sentinel
         # (b) empty: a cached [] yields None without searching or simplifying.
         empty = self._unsat_nonlinear_dga()
