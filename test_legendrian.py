@@ -8,6 +8,7 @@ Single:    pytest test_legendrian.py::TestClassicalInvariants::test_trefoil_tb
 """
 
 import copy
+import os
 import random
 import re
 import time
@@ -26,6 +27,18 @@ from legendrian import (
     _eval_letter_z, _is_z_augmentation, _bilin_diff_mat_z, _format_z_group,
 )
 from auxiliary_data.grid_atlas import GRID_ATLAS, minimize_generators
+
+
+# Decorator for expensive tests exercising code we rarely touch: skipped by
+# default (keeping the normal run -- and the pre-commit hook -- fast), run only
+# when RUN_SLOW is set, e.g.
+#     RUN_SLOW=1 .venv/bin/python3 -m pytest test_legendrian.py
+# Kept as an env-var skipif rather than a marker so no conftest.py / config file
+# is needed, and so directly selecting a slow test reports *why* it skipped.
+slow = pytest.mark.skipif(
+    not os.environ.get("RUN_SLOW"),
+    reason="slow test; set RUN_SLOW=1 to run",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1525,6 +1538,7 @@ class TestCupProduct:
                     f"dual basis element {alpha} has d₁ᵀ = {sorted(d1T)} ≠ 0 for {label}"
                 )
 
+    @slow  # CEKSW cup-product code is rarely touched; set RUN_SLOW=1 to run
     @pytest.mark.parametrize('k,l,m', [(8, 4, 1), (8, 5, 1)])
     def test_ceksw_knot_cup_products(self, k, l, m):
         """[CEKSW11] §3 Theorem: the (k,l,m) family knot has normalized aug_count 1.0,
@@ -2153,8 +2167,10 @@ class TestPullbackAugmentation:
 # 7-crossing diagrams); ungraded Z/2 costs 4.9s through n=6 but 159s at n=7
 # (3 of those diagrams didn't even finish in 15s each); graded Z/3 costs 0.17s
 # through n=4 but 13.8s at n=5 alone -- graded Z/3 is extended to n=5 anyway
-# (user call: the extra ~14s is acceptable). The three cutoffs below (6, 6, 5)
-# total ~20s cumulative, still under a 30s budget for the whole sweep.
+# (user call: the extra ~14s is acceptable). The three full cutoffs (6, 6, 5)
+# are now @slow (run with RUN_SLOW=1); by default each combination runs a
+# fast through-4-crossings smoke version instead (~1s total, since graded Z/3 --
+# the binding constraint -- costs 0.17s through 4 but 13.8s at 5).
 
 def _crossing_number(atlas_name: str) -> int:
     m = re.match(r'm?K(\d+)[_n]', atlas_name)
@@ -2180,8 +2196,14 @@ class TestDGASimplifyAtlasSweep:
     """Same invariance property as TestDGASimplify.test_invariance_z2/_zp, swept
     over the atlas instead of a few hand-picked diagrams. Diagrams for which
     grading_mod is out of domain (ValueError) or whose augmentation search space
-    is too large (AugSearchLimitError) are skipped, not failed -- see the module
-    comment above for why the crossing-number cutoffs stop where they do."""
+    is too large (AugSearchLimitError) are skipped, not failed.
+
+    Each (ring, grading) combination has a fast version (run by default: a
+    through-4-crossings smoke sweep) and a full version (@slow, run with
+    RUN_SLOW=1: the empirically-bounded cutoff -- see the module comment
+    above for how those were chosen)."""
+
+    FAST_MAX = 4  # crossing cutoff for the default (fast) sweeps
 
     def _check(self, leg: Leg, ring: GroundRing, gm: int) -> None:
         dga = leg.dga(ring)
@@ -2196,17 +2218,30 @@ class TestDGASimplifyAtlasSweep:
             assert s.aug_count(grading_mod=gm) == pytest.approx(dga.aug_count(grading_mod=gm))
         assert _lin_hom_summary_key(s.lin_hom_summary()) == _lin_hom_summary_key(dga.lin_hom_summary())
 
+    def _sweep(self, ring: GroundRing, gm: int, max_crossing: int) -> None:
+        for leg in _atlas_legs_up_to(max_crossing):
+            self._check(leg, ring, gm)
+
+    def test_graded_z2_fast(self):
+        self._sweep(GroundRing.Z2, 0, self.FAST_MAX)
+
+    def test_ungraded_z2_fast(self):
+        self._sweep(GroundRing.Z2, 1, self.FAST_MAX)
+
+    def test_graded_z3_fast(self):
+        self._sweep(GroundRing.Zn(3), 0, self.FAST_MAX)
+
+    @slow
     def test_graded_z2_through_6_crossings(self):
-        for leg in _atlas_legs_up_to(6):
-            self._check(leg, GroundRing.Z2, 0)
+        self._sweep(GroundRing.Z2, 0, 6)
 
+    @slow
     def test_ungraded_z2_through_6_crossings(self):
-        for leg in _atlas_legs_up_to(6):
-            self._check(leg, GroundRing.Z2, 1)
+        self._sweep(GroundRing.Z2, 1, 6)
 
+    @slow
     def test_graded_z3_through_5_crossings(self):
-        for leg in _atlas_legs_up_to(5):
-            self._check(leg, GroundRing.Zn(3), 0)
+        self._sweep(GroundRing.Zn(3), 0, 5)
 
 
 # ---------------------------------------------------------------------------
