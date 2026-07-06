@@ -4378,12 +4378,7 @@ def _torsion_z_dga(ring):
     equation is 3*eps(1) = 0), and its bilinearized (= linearized, diagonal)
     homology is {0: (1, [3]), 2: (1, [])} -- Z ⊕ Z/3 at grading 0 (mat_in at
     grade 0 is [[3],[0]], an explicit [[3]]-type block), Z at grading 2,
-    grading 1 trivial (dim 1 - rank(mat_out)=1 - rank(mat_in)=0 = 0). Torsion
-    3 (not 2) is deliberate: GroundRing.Zn(2) aliases GroundRing.Z2 (equality
-    is by modulus alone), which would route the UCT cross-check's p=2 case
-    through the Z2-specialized differential format instead of this DGA's
-    general word-dict format; 3 lets a tested prime (3) actually divide the
-    torsion without that collision."""
+    grading 1 trivial (dim 1 - rank(mat_out)=1 - rank(mat_in)=0 = 0)."""
     diff = [{}, {}, {(1,): 3}, {}]
     return DGA.abstract(gradings=[0, 0, 1, 2], differential=diff, ring=ring,
                          rot=0, num_components=1)
@@ -4485,14 +4480,7 @@ class TestBilinHomZ:
         torsion = {g: t for g, (_, t) in z_hom.items()}
         gradings = set(z_dga.gradings)
 
-        # p=2 is deliberately excluded: GroundRing.Zn(2) has the same modulus
-        # as GroundRing.Z2 (GroundRing equality is by modulus alone), which
-        # routes DGA code through the Z2-specialized differential FORMAT
-        # (plain monomial lists, no lambda letters) rather than the general
-        # Zn word-dict format this hand-built DGA's differential is written
-        # in -- an artifact of this codebase's Z2 fast path, not something to
-        # route around here.
-        for p in (3, 5, 7, 11):
+        for p in (2, 3, 5, 7, 11):
             p_dga = _torsion_z_dga(GroundRing.Zn(p))
             aug_p = Augmentation({('lambda', 0): p - 1}, p_dga, 0)
             lhz = p_dga.lin_hom(aug_p)
@@ -4620,6 +4608,128 @@ def _is_in_z_image(mat, v):
         elif w[i] != 0:
             return False
     return True
+
+
+def _ref_z_augmentations(dga, lo, hi, grading_mod=0):
+    """Independent brute-force reference for DGA.z_augmentations: try every
+    integer assignment to grade-0 generators in [lo, hi] directly (no CRT),
+    keep the ones _is_z_augmentation accepts. Only for small dga/range in
+    tests -- the whole point of the CRT-based production code is to avoid
+    this blowing up."""
+    sysm = dga._augmentation_system(dga.differential, grading_mod, 2, None)
+    grade0_gens = sysm.grade0_gens
+    result = []
+    for vals in product(range(lo, hi + 1), repeat=len(grade0_gens)):
+        data = {g: v for g, v in zip(grade0_gens, vals) if v != 0}
+        data[('lambda', 0)] = -1
+        if _is_z_augmentation(dga, data, grading_mod) is None:
+            result.append(dict(data))
+    return result
+
+
+def _z_aug_canon(data):
+    """Sparse canonical form (drop zero-valued generators) -- z_augmentations'
+    production output (via pullback_augmentation) includes every grade-0
+    generator explicitly, including zeros, while _ref_z_augmentations omits
+    them; compare on the same footing."""
+    return tuple(sorted(
+        ((k, v) for k, v in data.items() if isinstance(k, tuple) or v != 0),
+        key=lambda kv: str(kv[0]),
+    ))
+
+
+class TestZAugmentations:
+
+    def test_hand_built_free_generator_exact_count(self):
+        """gen1,gen2 grade0, gen3 grade1 with d(gen3) = 3*gen1: gen1 is
+        forced to 0 (3x=0 over Z => x=0), gen2 is unconstrained, so every
+        value in [lo,hi] gives a distinct augmentation -- exactly hi-lo+1 of
+        them (lambda forced to -1, the sole knot-default choice)."""
+        dga = _torsion_z_dga(GroundRing.ZLAMBDA)
+        lo, hi = -4, 3
+        augs = dga.z_augmentations(lo, hi)
+        assert len(augs) == hi - lo + 1
+        seen = sorted(a.data[2] for a in augs)
+        assert seen == list(range(lo, hi + 1))
+        assert all(a.data[1] == 0 and a.data[('lambda', 0)] == -1 for a in augs)
+
+    def test_matches_brute_force_reference(self):
+        """d(gen3) = gen1 - gen2 forces eps(gen1) == eps(gen2); compare the
+        full result set against an independent brute-force search over the
+        same range (no CRT), which is both a correctness and a completeness
+        check (misses candidates just as much as wrong ones would fail this)."""
+        diff = [{}, {}, {(1,): 1, (2,): -1}]
+        dga = DGA.abstract(gradings=[0, 0, 1], differential=diff,
+                            ring=GroundRing.ZLAMBDA, rot=0, num_components=1)
+        lo, hi = -5, 4
+        prod = {_z_aug_canon(a.data) for a in dga.z_augmentations(lo, hi)}
+        ref = {_z_aug_canon(d) for d in _ref_z_augmentations(dga, lo, hi)}
+        assert prod == ref
+        assert len(prod) == hi - lo + 1  # one per diagonal value eps(gen1)=eps(gen2)
+
+    def test_matches_simplified_pullback_semantics(self):
+        """z_augmentations' actual contract: exactly the pullbacks of the
+        *simplified* DGA's range-bounded Z-augmentations. On a knot where
+        simplify() cancels a free degree-0 generator this is a PROPER SUBSET of
+        self's own Z-augmentations -- the docstring's "not every Z-augmentation
+        of self" caveat. mK3_1 is such a knot (simplify drops a grade-0
+        generator). Guards against a regression to a false "complete for self"
+        claim in either direction: == pins the contract, < pins the caveat."""
+        dga = Leg('mK3_1').dga('Zlambda')
+        lo, hi = -1, 1
+        s = dga.simplify()
+        prod = {_z_aug_canon(a.data) for a in dga.z_augmentations(lo, hi)}
+        # Reference: brute-force the simplified DGA's range-bounded Z-augs,
+        # pull each back -- exactly what z_augmentations claims to compute.
+        ref = {_z_aug_canon(s.pullback_augmentation(Augmentation(dict(d), s, 0)).data)
+               for d in _ref_z_augmentations(s, lo, hi)}
+        assert prod == ref
+        # This case is genuinely the subset one: self has strictly more.
+        ref_self = {_z_aug_canon(d) for d in _ref_z_augmentations(dga, lo, hi)}
+        assert prod < ref_self
+
+    def test_pullback_augmentations_valid_on_source(self):
+        """Returned augmentations are pulled back to self (not the internal
+        simplify()'d DGA), and must independently validate against self's
+        own (unsimplified) differential."""
+        leg = Leg(FIG_EIGHT)
+        dga = leg.dga('Zlambda')
+        augs = dga.z_augmentations(-3, 3)
+        assert augs  # sanity: this diagram has at least one
+        for a in augs:
+            assert a.dga is dga
+            assert _is_z_augmentation(dga, a.data, 0) is None
+
+    def test_mk8_21_has_torsion_and_torsion_free_augmentations(self):
+        """Literature-motivated smoke test (mK8_21, cf. tempTorsion/torsion.tex):
+        genuine Z-augmentations exist whose bilinearized homology has torsion,
+        and others whose homology is torsion-free -- torsion is
+        augmentation-dependent, not just a diagram artifact."""
+        dga = Leg('mK8_21').dga('Zlambda')
+        augs = dga.z_augmentations(-2, 2)
+        has_torsion = [a for a in augs if any(t for _, t in dga.bilin_hom_z(a).values())]
+        torsion_free = [a for a in augs if not any(t for _, t in dga.bilin_hom_z(a).values())]
+        assert has_torsion and torsion_free
+
+    def test_rejects_non_zlambda_ring(self):
+        dga = _torsion_z_dga(GroundRing.Zn(3))
+        with pytest.raises(ValueError, match='GroundRing.ZLAMBDA'):
+            dga.z_augmentations(-2, 2)
+
+    def test_rejects_links(self):
+        dga = Leg(LINK_2, maslov=[0, 0]).dga('Zlambda')
+        with pytest.raises(NotImplementedError, match='knots'):
+            dga.z_augmentations(-2, 2)
+
+    def test_rejects_lo_greater_than_hi(self):
+        dga = _torsion_z_dga(GroundRing.ZLAMBDA)
+        with pytest.raises(ValueError, match='lo'):
+            dga.z_augmentations(3, -3)
+
+    def test_search_limit_raises(self):
+        dga = Leg('mK8_21').dga('Zlambda')
+        with pytest.raises(AugSearchLimitError):
+            dga.z_augmentations(-15, 14, max_search=10)
 
 
 class TestBilinHomZGens:

@@ -4079,8 +4079,6 @@ class DGA:
             )
         if aug.dga is not self:
             raise ValueError('augmentation does not belong to this DGA')
-        if self.ring == GroundRing.ZLAMBDA:
-            raise NotImplementedError('augmentations are not defined over Z[λ]')
         survivor_map = cast(Dict[int, int], self._simplify_survivor_map)
         proj = cast(Dict[int, Any], self._simplify_proj)
         gr = source.gradings
@@ -4106,6 +4104,24 @@ class DGA:
                     src_data.append(g)
             return Augmentation(sorted(src_data), source, gm)
 
+        if self.ring == GroundRing.ZLAMBDA:
+            aug_dict = aug.data  # dict over B generators (int) and ('lambda', c) units (+-1)
+            src_data = {k: v for k, v in aug_dict.items() if isinstance(k, tuple)}
+            for g in range(1, len(gr) + 1):
+                if not is_grade0(gr[g - 1]):
+                    continue
+                if g in survivor_map:
+                    src_data[g] = aug_dict.get(survivor_map[g], 0)
+                else:
+                    val = 0
+                    for word, coeff in proj[g].items():
+                        term = coeff
+                        for letter in word:
+                            term *= _eval_letter_z(letter, aug_dict)
+                        val += term
+                    src_data[g] = val
+            return Augmentation(src_data, source, gm)
+
         n = self.ring.modulus
         aug_dict = aug.data  # dict over B generators and ('lambda', c) units
         # λ-values are basepoint data, untouched by simplify -- copy them through.
@@ -4124,6 +4140,126 @@ class DGA:
                     val = (val + term) % n
                 src_data[g] = val
         return Augmentation(src_data, source, gm)
+
+    def z_augmentations(
+        self,
+        lo: int,
+        hi: int,
+        grading_mod: int = 0,
+        max_search: Optional[int] = _USE_DEFAULT_AUG_LIMIT,
+    ) -> List['Augmentation']:
+        """
+        The pullback to self of every Z-valued augmentation of self.simplify()
+        whose grade-0 generators each take a value in [lo, hi] (inclusive; λ is
+        unconstrained by this range, always forced to -1 per the same knot
+        convention DGA.augmentations() uses). Knots only
+        (self.num_components == 1); self.ring must be GroundRing.ZLAMBDA.
+
+        NOTE this is *not* every Z-augmentation of self in that range. Searching
+        the simplified DGA is a large speedup (the cost is
+        generator-count-sensitive), but simplify()'s projection pulls back
+        injectively, not onto (see pullback_augmentation): a Z-augmentation of
+        self that assigns a nonzero value to a generator simplify() cancels does
+        not factor through the simplified DGA and is not returned. The [lo, hi]
+        bound is on the simplified DGA's generators, so a returned augmentation
+        may take a value outside [lo, hi] on a cancelled generator of self.
+
+        Implementation note, not part of the contract (may change): finds every
+        Z/p-augmentation of self.simplify() for a set of small primes whose
+        product exceeds hi - lo + 1, combines each tuple via the Chinese
+        Remainder Theorem into the unique integer in [lo, hi] consistent with it
+        (discarding tuples with no representative in that window), then verifies
+        each candidate directly. Within that scope it is complete -- it finds
+        every range-bounded Z-augmentation of self.simplify() (pulled back), not
+        a heuristic subset of those -- but a cleverer search strategy may replace
+        it later.
+
+        max_search: upper bound on the total candidate count (the product of
+        per-prime augmentation counts); raises AugSearchLimitError before the
+        combinatorial work if exceeded (each per-prime augmentations() call
+        has its own such guard too). When omitted, resolves to
+        DEFAULT_AUG_SEARCH_LIMIT. Pass max_search=None to disable.
+        """
+        if max_search is _USE_DEFAULT_AUG_LIMIT:
+            max_search = DEFAULT_AUG_SEARCH_LIMIT
+        if self.ring != GroundRing.ZLAMBDA:
+            raise ValueError(
+                'z_augmentations requires self.ring == GroundRing.ZLAMBDA'
+            )
+        if self.num_components != 1:
+            raise NotImplementedError(
+                'z_augmentations only supports knots (num_components == 1) for now'
+            )
+        if lo > hi:
+            raise ValueError(f'lo={lo} must be <= hi={hi}')
+
+        s = self.simplify()
+        window = hi - lo + 1
+
+        primes: List[int] = []
+        M = 1
+        candidate = 2
+        while M < window:
+            if _is_prime(candidate):
+                primes.append(candidate)
+                M *= candidate
+            candidate += 1
+
+        aug_lists = []
+        for p in primes:
+            pdga = DGA.abstract(
+                gradings=s.gradings, differential=s.differential,
+                ring=GroundRing.Zn(p), rot=s.rot, num_components=1,
+            )
+            aug_lists.append(pdga.augmentations(grading_mod=grading_mod, max_search=max_search))
+
+        search_size = 1
+        for al in aug_lists:
+            search_size *= len(al)
+        if max_search is not None and search_size > max_search:
+            raise AugSearchLimitError(
+                f"z_augmentations candidate search space (product of per-prime "
+                f"augmentation counts) is {search_size:,}, which exceeds "
+                f"max_search={max_search:,}. Pass max_search=None to disable."
+            )
+
+        def as_dict(aug: 'Augmentation') -> dict:
+            if isinstance(aug.data, list):
+                d: dict = {g: 1 for g in aug.data}
+                d[('lambda', 0)] = 1
+                return d
+            return aug.data
+
+        def crt_lift(residues: List[Tuple[int, int]]) -> Optional[int]:
+            """Unique integer in [lo, lo + M) matching every (residue, prime)
+            pair, or None if it falls outside [lo, hi]."""
+            x = 0
+            for r, p in residues:
+                Mi = M // p
+                x += r * Mi * pow(Mi, -1, p)
+            x = lo + ((x - lo) % M)
+            return x if x <= hi else None
+
+        n_gens = len(s.gradings)
+        found = []
+        for combo in product(*aug_lists):
+            combo_d = [as_dict(a) for a in combo]
+            data: dict = {}
+            in_range = True
+            for gen in range(1, n_gens + 1):
+                x = crt_lift([(combo_d[i].get(gen, 0), primes[i]) for i in range(len(primes))])
+                if x is None:
+                    in_range = False
+                    break
+                if x != 0:
+                    data[gen] = x
+            if not in_range:
+                continue
+            data[('lambda', 0)] = -1
+            if _is_z_augmentation(s, data, grading_mod) is None:
+                found.append(Augmentation(data, s, grading_mod))
+
+        return [s.pullback_augmentation(a) for a in found]
 
 
 # ============================================================
