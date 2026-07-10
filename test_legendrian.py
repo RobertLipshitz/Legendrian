@@ -68,9 +68,8 @@ def _z2_letter_survives(letter, s) -> bool:
     surviving generators are `s`: a chord survives iff it's in s; a basepoint
     power ('lambda', c, k) always survives (Z/2's only unit is 1, so
     1**k == 1 regardless of k) -- these appear in the differential's word-dict
-    format (every ring, including Z/2, since the Z2-unification; see
-    notes/z2_unification_plan.md) even though Z/2 never needs to distinguish
-    lambda values."""
+    format (every ring, including Z/2) even though Z/2 never needs to
+    distinguish lambda values."""
     return True if isinstance(letter, tuple) else letter in s
 
 
@@ -262,9 +261,9 @@ class TestDifferential:
     def test_trefoil_diff_cusp(self):
         """d(a4) = a1*a2*a3 + a3 + a1 + 1, as a set of monomials mod 2 -- word
         order (3,2,1) here matches the word-order convention DGA.differential
-        uses uniformly for every ring (see notes/z2_unification_plan.md); it's
-        a convention choice, not a content difference (same generators/degree
-        either way, and check_d_squared confirms d^2=0)."""
+        uses uniformly for every ring; it's a convention choice, not a
+        content difference (same generators/degree either way, and
+        check_d_squared confirms d^2=0)."""
         d = Leg(TREFOIL).dga().differential
         terms = frozenset(tuple(m) for m in d[3])
         assert terms == frozenset([(3, 2, 1), (3,), (1,), ()])
@@ -701,7 +700,7 @@ class TestBilinCohomologyBasis:
 
 
 # ---------------------------------------------------------------------------
-# Section 4c: Bilinearized LCH (DGA.lin_hom, Phase 2 of bilinearized_lch_plan)
+# Section 4c: Bilinearized LCH (DGA.lin_hom)
 # ---------------------------------------------------------------------------
 
 def _chi(poly):
@@ -794,10 +793,10 @@ def _ref_bilin_poincare(dga, aug0, aug1, p):
 
 
 def _assert_bilin_duality_knot(dga, aug0, aug1):
-    """One ordered-pair instance of Theorem 1.5 of Bourgeois-Chantraine
-    (tempBourgeoisChantraine/Bilinearisation_final.tex), specialized to a
-    Legendrian KNOT: Lambda = S^1, so n=1 and H_*(Lambda) has rank 1 at
-    degrees 0 and 1 only (zero elsewhere). The long exact sequence
+    """One ordered-pair instance of Theorem 1.5 of Bourgeois-Chantraine [BC14],
+    specialized to a Legendrian KNOT: Lambda = S^1, so n=1 and H_*(Lambda)
+    has rank 1 at degrees 0 and 1 only (zero elsewhere). The long exact
+    sequence
 
       ... -> H_{k+1}(Lambda) -> LCH^{-k}_{aug1,aug0} -> LCH_k^{aug0,aug1} -> H_k(Lambda) -> ...
 
@@ -1046,8 +1045,7 @@ class TestBilinHom:
 
 # ---------------------------------------------------------------------------
 # Section 4d: DGA homotopy (DGA.aug_homotopic / aug_homotopy_classes, cf.
-# notes/augmentation_homotopy_plan.md and [NRSSZ, Augmentations are Sheaves,
-# Section 5.3.2 "DGA homotopy"])
+# [NRSSZ, Augmentations are Sheaves, Section 5.3.2 "DGA homotopy"])
 # ---------------------------------------------------------------------------
 
 class TestAugHomotopy:
@@ -1090,9 +1088,9 @@ class TestAugHomotopy:
     def test_negative_control_zp(self):
         """Hand-built: a1=1,a2=2 (deg 0), c=3 (deg -1); d(a1)=d(a2)=c. The
         homotopy system A*K=b (over Z/3) has A=[[1,1]] (row=c, cols=a1,a2),
-        so it's consistent iff b1==b2. This is the dedicated check for the
-        matrix-orientation bug the plan flags: get the row/column transpose
-        backwards and this would silently invert one of these two answers."""
+        so it's consistent iff b1==b2. This is a dedicated check for
+        matrix-orientation: get the row/column transpose backwards and this
+        would silently invert one of these two answers."""
         diff = [{(3,): 1}, {(3,): 1}, {}]
         dga = DGA.abstract(gradings=[0, 0, -1], differential=diff,
                            ring=GroundRing.Zn(3), rot=0, num_components=1)
@@ -1128,7 +1126,7 @@ class TestAugHomotopy:
                    for i in range(n) for j in range(n) for k in range(n))
 
     def test_regression_counts_mk3_1(self):
-        """mK3_1 over Z/3: pin the class counts found during implementation."""
+        """mK3_1 over Z/3: pin the known homotopy-class and augmentation counts."""
         dga = Leg('mK3_1').dga('Z3')
         assert len(dga.aug_homotopy_classes(grading_mod=0)) == 10
         assert len(dga.augmentations(grading_mod=0)) == 30
@@ -1219,10 +1217,10 @@ class TestZDiff:
         assert any(c == 1 and k == 1 for _, c, k in basepoints)
 
     def test_atlas_basepoint_letters_always_standalone(self):
-        """Geometric invariant the noncommutative migration must preserve: every
-        basepoint letter comes from a right-cusp constant term and so never
-        multiplies a nonempty chord word (only simplify()'s destabilization can
-        create a mixed word -- see test_two_sided_destabilization)."""
+        """Every basepoint letter comes from a right-cusp constant term and so
+        never multiplies a nonempty chord word (only simplify()'s
+        destabilization can create a mixed word -- see
+        test_two_sided_destabilization)."""
         for name, braids in ATLAS.items():
             for b in braids:
                 d = Leg(b).dga('Zlambda').differential
@@ -1788,7 +1786,7 @@ class TestCheckDSquaredZ:
 
 
 # ---------------------------------------------------------------------------
-# Section 9b: DGA.abstract() round-trip (Leg-less DGA, Phase 1 of dga_simplify_plan)
+# Section 9b: DGA.abstract() round-trip (Leg-less DGA)
 # ---------------------------------------------------------------------------
 
 def _aug_key(aug):
@@ -1816,7 +1814,7 @@ def _to_abstract(geo):
 class TestDGAAbstractRoundTrip:
     """DGA.abstract() must reproduce every algebraic method of the geometric DGA
     it was copied from, with leg=None throughout — the Leg-less path is faithful
-    before Phase 2 (simplify()) relies on it."""
+    before simplify() relies on it."""
 
     def test_check_d_squared_zlambda(self):
         for braid in (TREFOIL, FIG_EIGHT, LINK_2):
@@ -1860,7 +1858,7 @@ class TestDGAAbstractRoundTrip:
 
 
 # ---------------------------------------------------------------------------
-# Section 9c: DGA.simplify() (Phase 2 of dga_simplify_plan)
+# Section 9c: DGA.simplify()
 # ---------------------------------------------------------------------------
 
 def _valid_grading_mods(rot):
@@ -1876,10 +1874,10 @@ def _valid_grading_mods(rot):
 
 
 class TestDGASimplify:
-    """DGA.simplify() (Phase 2 of dga_simplify_plan): algebraic handle
-    cancellation by stable tame equivalence. Returns a new DGA.abstract(...);
-    the existing algebraic methods on it are tested for agreement with the
-    un-simplified geometric DGA."""
+    """DGA.simplify(): algebraic handle cancellation by stable tame
+    equivalence. Returns a new DGA.abstract(...); the existing algebraic
+    methods on it are tested for agreement with the un-simplified geometric
+    DGA."""
 
     def test_check_d_squared_zlambda(self):
         for braid in (TREFOIL, FIG_EIGHT, LINK_2):
@@ -1889,16 +1887,16 @@ class TestDGASimplify:
     def test_check_d_squared_zlambda_atlas_sweep(self):
         """check_d_squared() is cheap (no augmentation search), so this sweeps
         the whole atlas rather than a few hand-picked diagrams -- the
-        noncommutative-word migration's primary regression test (Phase 1
-        correctness bar) for simplify()'s interaction with Z[lambda]."""
+        broadest correctness check for simplify()'s interaction with
+        Z[lambda]."""
         for name, braids in ATLAS.items():
             for b in braids:
                 assert Leg(b).dga('Zlambda').simplify().check_d_squared(), \
                     f"simplified d^2 != 0 over Z[λ] for {name}: {b}"
 
     def test_two_sided_destabilization(self):
-        """Hand-built worked example (bilinearized_lch_plan.md): one component,
-        one basepoint t.  d(x) = t*y*t^-1 + a*b, d(z) = y*a.  The unique pivot
+        """Hand-built worked example: one component, one basepoint t.
+        d(x) = t*y*t^-1 + a*b, d(z) = y*a.  The unique pivot
         is (x, y), with y sandwiched between t and t^-1 -- exercising the
         genuinely two-sided noncommutative destabilization Y = -t^-1*(a*b)*t,
         not just bookkeeping.  Survivors a, b, z; d(z) = -t^-1*a*b*t*a."""
@@ -2386,10 +2384,8 @@ class TestNotImplemented:
         with pytest.raises(NotImplementedError):
             Leg(TREFOIL).dga('Zlambda').aug_count()
 
-    def test_check_d_squared_zn_no_longer_raises(self):
-        """check_d_squared works over any Z/n now (a side effect of unifying
-        Z/2 onto the general word-based Leibniz expansion also removed the
-        old Z/p restriction; see notes/z2_unification_plan.md)."""
+    def test_check_d_squared_any_zn(self):
+        """check_d_squared works over any Z/n, prime or composite."""
         assert Leg(TREFOIL).dga(GroundRing.Zn(3)).check_d_squared()
 
     def test_aug_lin_hom_zlambda_raises(self):
@@ -3191,15 +3187,13 @@ def _ref_augmentations_z2(dga, grading_mod=0):
     """Run the reference Z/2 pipeline; return list of sorted generator-index lists.
 
     dga.differential is the general word-dict format (every ring, including
-    Z/2, since the Z2-unification -- see notes/z2_unification_plan.md); this
-    reference implementation predates that and works on the older Z/2
+    Z/2); this independent reference implementation works on a simpler Z/2
     monomial-list format (chord indices only, no basepoint letters -- Z/2
     never needed them, since its only unit is 1), so convert here. Z/2's
     surviving dict entries always have coefficient 1 (0-entries are dropped);
     basepoint letters ('lambda', c, k) always evaluate to 1 for Z/2, so
     dropping them from a word is exact, not an approximation (a word that was
-    purely basepoint letters becomes the empty/constant monomial, exactly
-    matching the old convention).
+    purely basepoint letters becomes the empty/constant monomial).
     """
     d = [[[g for g in word if isinstance(g, int)] for word in poly]
          for poly in dga.differential]
@@ -3459,8 +3453,8 @@ class TestAugSearchLimit:
 
     def test_all_lin_hom_forwards_max_search(self):
         # all_lin_hom must be able to push a large search space through the limit
-        # (the documented workaround of pre-populating augmentations is no longer
-        # required) -- and a strict limit on the first computation must propagate.
+        # directly via max_search=None -- and a strict limit on the first
+        # computation must propagate.
         dga = Leg(ATLAS['mK3_1'][0]).dga(GroundRing.Z2)
         with pytest.raises(AugSearchLimitError):
             dga.all_lin_hom(grading_mod=0, max_search=1)
@@ -4126,7 +4120,7 @@ class TestConstructions:
 
 
 # ---------------------------------------------------------------------------
-# Section 21: Integer Smith normal form (Phase 1 of bilin_hom_z_plan_revised)
+# Section 21: Integer Smith normal form
 # ---------------------------------------------------------------------------
 
 def _mat_mul_z(a, b):
@@ -4274,15 +4268,11 @@ class TestIntegerSNF:
         """Sanity check at a scale reflecting the actual workload: bilin_hom_z's
         inputs are hand-supplied Z-augmentations (finding them automatically is
         out of scope), so real _bilin_diff_mat_z matrices are expected to be
-        modest and sparse with small entries -- not large dense ones. (A dense
-        random ~100x100 stress test was tried here and found to take 10s-plus
-        even at 30x30 with entries exploding to 100+ digits within ~15 pivot
-        steps -- naive integer SNF has well-known coefficient-blowup behavior;
-        _clear_column/_clear_row's multi-way reduction tames this a lot in
-        practice (see their docstrings) but isn't a proven bound the way a
-        Bareiss-style fraction-free algorithm would be -- see notes/
-        bilin_hom_z_plan_revised.md's closing note. This test is deliberately
-        scaled to the realistic case, not an adversarial one.)"""
+        modest and sparse with small entries -- not large dense ones.
+        _clear_column/_clear_row's multi-way reduction tames coefficient
+        blowup in practice (see their docstrings) but isn't a proven bound,
+        so this test is deliberately scaled to the realistic case, not an
+        adversarial one."""
         random.seed(1)
         size = 20
         A = [[random.choice([0, 0, 0, 0, 0, 1, -1, 2]) for _ in range(size)] for _ in range(size)]
@@ -4293,14 +4283,13 @@ class TestIntegerSNF:
 
 
 # ---------------------------------------------------------------------------
-# Section 22: Z-valued augmentation validation (Phase 2 of bilin_hom_z_plan_revised)
+# Section 22: Z-valued augmentation validation
 # ---------------------------------------------------------------------------
 
 def _lambda_only_z_dga():
     """Hand-built abstract DGA over Z[λ]: a1 grade0 (unused, ∂=0), a2 grade1
     with ∂(a2) = λ - λ^{-1}. Has no pure-λ *constant* term, so ε(a1)=0 with
-    either λ=1 or λ=-1 both satisfy ε∘∂=0 -- the case the plan's Phase 2
-    checkpoint calls out ("no pure-λ constant terms")."""
+    either λ=1 or λ=-1 both satisfy ε∘∂=0."""
     diff = [{}, {(('lambda', 0, 1),): 1, (('lambda', 0, -1),): -1}]
     return DGA.abstract(gradings=[0, 1], differential=diff, ring=GroundRing.ZLAMBDA,
                          rot=0, num_components=1)
@@ -4366,7 +4355,7 @@ class TestZAugmentationValidation:
 
 
 # ---------------------------------------------------------------------------
-# Section 23: DGA.bilin_hom_z (Phase 3 of bilin_hom_z_plan_revised)
+# Section 23: DGA.bilin_hom_z
 # ---------------------------------------------------------------------------
 
 def _torsion_z_dga(ring):
@@ -4589,7 +4578,7 @@ class TestBilinHomZ:
 
 
 # ---------------------------------------------------------------------------
-# Section 24: DGA.bilin_hom_z_gens (Phase 4 of bilin_hom_z_plan_revised)
+# Section 24: DGA.bilin_hom_z_gens
 # ---------------------------------------------------------------------------
 
 def _is_in_z_image(mat, v):
@@ -4701,7 +4690,7 @@ class TestZAugmentations:
             assert _is_z_augmentation(dga, a.data, 0) is None
 
     def test_mk8_21_has_torsion_and_torsion_free_augmentations(self):
-        """Literature-motivated smoke test (mK8_21, cf. tempTorsion/torsion.tex):
+        """Literature-motivated smoke test (mK8_21, cf. [LN25]):
         genuine Z-augmentations exist whose bilinearized homology has torsion,
         and others whose homology is torsion-free -- torsion is
         augmentation-dependent, not just a diagram artifact."""
@@ -4838,7 +4827,7 @@ class TestBilinHomZGens:
 
 
 # ---------------------------------------------------------------------------
-# Section 25: Augmentation.bilin_hom_z / bilin_hom_z_gens (Phase 5 wrappers)
+# Section 25: Augmentation.bilin_hom_z / bilin_hom_z_gens
 # ---------------------------------------------------------------------------
 
 class TestAugmentationBilinHomZWrappers:
@@ -4861,11 +4850,11 @@ class TestAugmentationBilinHomZWrappers:
 
 
 # ---------------------------------------------------------------------------
-# Section 26: Torsion examples from the literature (tempTorsion/torsion.tex)
+# Section 26: Torsion examples from the literature ([LN25])
 # ---------------------------------------------------------------------------
 #
 # The first known examples of torsion in linearized Legendrian contact
-# homology, transcribed directly from the differentials in torsion.tex.
+# homology, transcribed directly from the differentials in [LN25].
 #
 # Word-order convention: this paper's Leibniz-rule sign convention (stated in
 # its background section as counting corners of holomorphic disks) turns out
@@ -4879,14 +4868,6 @@ class TestAugmentationBilinHomZWrappers:
 # and then reversing each one converts to legendrian.py's convention, with no
 # other changes needed. All words below are written exactly as in the paper
 # (left to right) and reversed at DGA-construction time via _rev_words.
-#
-# Missing term: torsion.tex's differential for the Lambda_k family (Section
-# "Torsion for the family") lists a5, a7, a8, a9, a_{k+11+i}, a_{2k+11} as the
-# only generators with nonzero differential -- omitting d(a2) = a4*a6, without
-# which d^2 != 0. Caught by inspection (check_d_squared() failed on a8/a9
-# specifically, in a way no word-order/sign permutation could fix) and
-# confirmed by the paper's author: d(a2) is missing from the displayed
-# formula.
 
 def _rev_words(diff):
     """Reverse every word in a differential (list of {word: coeff} dicts) --
@@ -4902,7 +4883,7 @@ def _rev_words(diff):
 
 
 def _m8_21_dga():
-    """Lambda_0, torsion.tex Section 3.2 ("Torsion for m(8_21)"): 11 generators
+    """Lambda_0, [LN25] Section 3.2 ("Torsion for m(8_21)"): 11 generators
     a1..a11, basepoint at the cusp a8. Augmentations eps_n(a1..a6,t) =
     (n,-1,1,0,0,1,-1) for n in Z; the paper computes LCH^{eps_n}(Lambda_0) in
     closed form (see test_m8_21_matches_paper)."""
@@ -4924,11 +4905,10 @@ def _m8_21_aug(dga, n):
 
 def _m9_45_dga():
     """Lambda_1 (the k=1 case of the Lambda_k family, "the second m(9_45) knot
-    in the Legendrian knot atlas"), torsion.tex Section 3.3: 13 generators
-    a1..a13, basepoint at a8. Includes the d(a2)=a4*a6 term missing from the
-    paper's displayed differential (see the module note above). Augmentations
-    eps_n(a1,a2,a3,t) = (n,-1,1,-1), eps_n(a10)=eps_n(a11)=1; the paper
-    computes LCH^{eps_n}(Lambda_1) in closed form (see test_m9_45_matches_paper)."""
+    in the Legendrian knot atlas"), [LN25] Section 3.3: 13 generators
+    a1..a13, basepoint at a8. Augmentations eps_n(a1,a2,a3,t) = (n,-1,1,-1),
+    eps_n(a10)=eps_n(a11)=1; the paper computes LCH^{eps_n}(Lambda_1) in
+    closed form (see test_m9_45_matches_paper)."""
     gradings = [0, 0, 0, 1, 2, -2, -1, 1, 1, 0, 0, 1, 1]      # a1..a13 (k=1)
     diff = _rev_words([
         {}, {(4, 6): 1}, {}, {}, {(1, 4): -1}, {}, {(6, 1): 1},

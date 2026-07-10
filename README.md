@@ -9,7 +9,7 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 | File | Description |
 |------|-------------|
 | `legendrian.py` | Primary API |
-| `test_legendrian.py` | Test suite (3231 tests) |
+| `test_legendrian.py` | Test suite (2988 tests) |
 | `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
 | `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
 | `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
@@ -519,11 +519,13 @@ This is a conversion and extension of a Mathematica notebook by Paul Melvin, Kir
 
 ## References
 
+- [BC14] F. Bourgeois and B. Chantraine, "Bilinearized Legendrian contact homology and the augmentation category," *J. Symplectic Geom.* **12** (2014), no. 3, 553–583. [arXiv:1210.7367](https://arxiv.org/abs/1210.7367)
 - [CEKSW11] G. Civan, P. Koprowski, J. Etnyre, J. M. Sabloff, and A. Walker, "Product structures for Legendrian contact homology," *Math. Proc. Cambridge Philos. Soc.* **150** (2011), no. 2, 291–311. [DOI:10.1017/S0305004110000460](https://doi.org/10.1017/S0305004110000460)
 - [Ch02] Yu. Chekanov, "Differential algebra of Legendrian links," *Invent. Math.* **150** (2002), no. 3, 441–483.
 - [CP05] Yu. Chekanov and P. Pushkar, "Combinatorics of Legendrian links and the Arnol'd 4-conjectures," *Uspekhi Mat. Nauk* **60** (2005), no. 1, 99–154; translated in *Russian Math. Surveys* **60** (2005), no. 1, 95–149.
 - [ENS02] J. B. Etnyre, L. L. Ng, and J. M. Sabloff, "Invariants of Legendrian knots and coherent orientations," *J. Symplectic Geom.* **1** (2002), no. 2, 321–367. [DOI:10.4310/jsg.2001.v1.n2.a5](https://doi.org/10.4310/jsg.2001.v1.n2.a5)
 - [Fu03] D. Fuchs, "Chekanov–Eliashberg invariant of Legendrian knots: existence of augmentations," *J. Geom. Phys.* **47** (2003), no. 1, 43–65.
+- [LN25] R. Lipshitz and L. Ng, "Torsion in linearized contact homology for Legendrian knots," *Michigan Math. J.*, advance publication (2025). [DOI:10.1307/mmj/20236467](https://doi.org/10.1307/mmj/20236467)
 - [Ng03] L. Ng, "Computable Legendrian invariants," *Topology* **42** (2003), no. 1, 55–82.
 - [NRSSZ20] L. Ng, D. Rutherford, V. Shende, S. Sivek, and E. Zaslow, "Augmentations are sheaves," *Geom. Topol.* **24** (2020), no. 5, 2149–2286. [DOI:10.2140/gt.2020.24.2149](https://doi.org/10.2140/gt.2020.24.2149)
 - [NS06] L. L. Ng and J. M. Sabloff, "The correspondence between augmentations and rulings for Legendrian knots," *Pacific J. Math.* **224** (2006), no. 1, 141–150. [DOI:10.2140/pjm.2006.224.141](https://doi.org/10.2140/pjm.2006.224.141)

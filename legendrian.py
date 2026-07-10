@@ -198,12 +198,12 @@ DEFAULT_GROUND_RING: GroundRing = GroundRing.Z2
 # of augmentations found: the product of per-variable ranges over the free
 # variables that survive linear pre-reduction (2^k for Z/2, since each free
 # variable there ranges over {0,1} -- Z/2 uses the same linear-presolve +
-# brute-force algorithm as every other Z/n; see notes/z2_unification_plan.md).
+# brute-force algorithm as every other Z/n).
 #
 # Per-candidate cost is dominated by evaluating every grade-1 condition, so it
 # scales with the knot's condition count -- it is NOT a fixed few-ns constant.
 # Tiny knots run in tens of ns/candidate; for large knots (dozens-to-~100+
-# grade-0 generators), prior measurement (pre-unification, Z/n only) found
+# grade-0 generators), measurement across the atlas found
 # ~2.5-7.7 µs/candidate, roughly ring-independent. The default of 3*10**7
 # targets a several-minute wall-clock budget in that regime; raise the limit
 # or pass max_search=None to DGA.augmentations() if you need results for knots
@@ -225,11 +225,12 @@ _USE_DEFAULT_AUG_LIMIT: Optional[int] = object()  # type: ignore[assignment]
 # step each -- NOT static candidate evaluations like DEFAULT_AUG_SEARCH_LIMIT.
 # The two are different quantities: a backtracking search with strong propagation
 # visits far fewer nodes than the product bound it replaces, so the much larger
-# 10**8 candidate cap would be meaningless here (it would never trip in any
-# realistic wall-clock window).  Under fail-first propagation a *satisfiable*
-# mid-size instance resolves in well under 10**4 nodes, so 10**5 almost never
-# trips on a real diagram while still bounding a pathological (usually
-# unsatisfiable) blow-up.  This is a runaway-search guard, not a wall-clock SLA.
+# DEFAULT_AUG_SEARCH_LIMIT candidate cap would be meaningless here (it would
+# never trip in any realistic wall-clock window).  Under fail-first
+# propagation a *satisfiable* mid-size instance resolves in well under
+# 10**4 nodes, so 10**5 almost never trips on a real diagram while still
+# bounding a pathological (usually unsatisfiable) blow-up.  This is a
+# runaway-search guard, not a wall-clock SLA.
 DEFAULT_ONE_AUG_NODE_LIMIT: int = 10**5
 
 
@@ -395,13 +396,10 @@ def _clear_column(mat: List[List[int]], U: List[List[int]], k: int) -> bool:
     extended-gcd combine) lets already-inflated entries elsewhere in row k
     propagate into every other row every time this is called, and since
     _clear_row's column operations touch every row too, that inflation
-    compounds across pivot steps into doubly-exponential blowup (confirmed
-    empirically -- 30x30 dense integer input took 10+ seconds and had
-    100+ digit entries with a fixed-row reduction; this multi-way version
-    handles 100x100 in under 2 seconds). Always reducing against the
-    *current* smallest keeps every row close to the scale of the smallest
-    surviving value, the same reason the Euclidean algorithm's remainders
-    stay small. Returns whether any row was combined."""
+    compounds across pivot steps into doubly-exponential blowup. Always
+    reducing against the *current* smallest keeps every row close to the
+    scale of the smallest surviving value, the same reason the Euclidean
+    algorithm's remainders stay small. Returns whether any row was combined."""
     changed = False
     while True:
         idxs = [i for i in range(k, len(mat)) if mat[i][k] != 0]
@@ -912,15 +910,12 @@ def _eval_letter(letter, augm_dict: dict, p: int) -> int:
 
 def _eval_letter_z(letter, augm_dict: dict) -> int:
     """ε(letter) over Z: a chord generator evaluates via augm_dict; a basepoint
-    power ('lambda', c, k) evaluates to ε(t_c)**(k % 2) via augm_dict[('lambda', c)].
+    power ('lambda', c, k) evaluates to ε(t_c)**(k % 2) via augm_dict[('lambda', c)]
+    -- exact for every integer k, since a Z-augmentation forces ε(t_c) in {1, -1}.
 
-    NOT _eval_letter(letter, augm_dict, None) -- pow(x, k) for a negative k and
-    mod=None returns a Python *float* (e.g. pow(-1, -1) == -1.0), which would
-    silently float-poison the integer matrices this feeds into; negative λ
-    exponents are common in real differentials. A Z-augmentation forces
-    ε(t_c) in {1, -1}, so ε(t_c)**(k % 2) is exact for every integer k --
-    Python's k % 2 is 0 or 1 even for negative k, and (+-1)**(k % 2) always
-    equals (+-1)**k since (+-1) is its own inverse."""
+    Deliberately not _eval_letter(letter, augm_dict, None): pow(x, k, None) with
+    negative k returns a Python float, which would silently corrupt the integer
+    matrices this feeds into."""
     if isinstance(letter, int):
         return augm_dict.get(letter, 0)
     _, c, k = letter
@@ -1011,11 +1006,11 @@ def _bilin_diff_mat_z(domain, rng, z_d, aug0_dict, aug1_dict):
 
 
 def _homotopy_mat_zp(domain, rng, zn_d, gr, aug0_dict, aug1_dict, p):
-    """Z/p DGA-homotopy matrix (cf. notes/augmentation_homotopy_plan.md): for the
-    K-derivation linear system A·K = b, domain = G_0 (one column per equation
-    a_j), rng = G_{-1} (one row per K-unknown c) -- so mat[c-index][j-index],
-    the transpose of the usual "rows = equations" layout (the augmented system
-    must append b as an extra row, not column, to match). Identical to
+    """Z/p DGA-homotopy matrix: for the K-derivation linear system A·K = b,
+    domain = G_0 (one column per equation a_j), rng = G_{-1} (one row per
+    K-unknown c) -- so mat[c-index][j-index], the transpose of the usual
+    "rows = equations" layout (the augmented system must append b as an
+    extra row, not column, to match). Identical to
     _bilin_diff_mat_zp except for the extra (-1)^{prefix degree} derivation
     sign, via _letter_grading; basepoints contribute 0 to that sign regardless
     of power, same as in check_d_squared's Leibniz expansion."""
@@ -2895,16 +2890,14 @@ class DGA:
 
         Uses linear pre-reduction (for prime rings, including Z/2) followed by
         brute force over the remaining free variables -- the same algorithm for
-        every ring, 2 included (2 is just another prime; see
-        notes/z2_unification_plan.md for the earlier Z/2-specific code this
-        replaced).
+        every ring, 2 included (2 is just another prime).
 
         max_search: upper bound on the brute-force search-space size (number of
         augmentation candidates to evaluate) after iterative linear pre-reduction,
         i.e. the product of per-variable ranges over the free variables. If the
         residual space exceeds max_search, AugSearchLimitError is raised before
         any brute-force work is done. When omitted, resolves to the current value
-        of the module global DEFAULT_AUG_SEARCH_LIMIT (10**8) at call time, so
+        of the module global DEFAULT_AUG_SEARCH_LIMIT (3*10**7) at call time, so
         reassigning that global after import takes effect. Pass max_search=None
         to disable the check entirely.
         """
@@ -3431,11 +3424,10 @@ class DGA:
         """{grading: (free_rank, [torsion_factors])} for the ordered pair
         (aug0, aug1) at grading_mod over Z -- the Z analogue of
         _lin_hom_as_dict's Z/n branch, reusing the exact same grade_key-dict
-        loop shape (Step 0 of notes/bilin_hom_z_plan_revised.md), but Smith
-        normal form of mat_in in place of a bare rank, since Z-homology can
-        have torsion: free_rank = dim C_j - rank(mat_out) - rank(mat_in),
-        torsion = mat_in's invariant factors > 1. Gradings with (0, [])
-        omitted."""
+        loop shape, but Smith normal form of mat_in in place of a bare rank,
+        since Z-homology can have torsion: free_rank = dim C_j -
+        rank(mat_out) - rank(mat_in), torsion = mat_in's invariant factors
+        > 1. Gradings with (0, []) omitted."""
         gr = self.gradings
         n = grading_mod
         if n == 0:
@@ -3483,8 +3475,7 @@ class DGA:
         """
         Free ranks and torsion of bilinearized contact homology over Z, for a
         pair of Z-valued augmentations (aug1 omitted -- the diagonal,
-        single-augmentation linearized homology over Z). See
-        notes/bilin_hom_z_plan_revised.md.
+        single-augmentation linearized homology over Z).
 
         self must be a Z[λ] DGA (self.ring == GroundRing.ZLAMBDA); aug0, aug1
         must be grading_mod-graded augmentations of this DGA (aug0.dga is
@@ -3563,8 +3554,7 @@ class DGA:
         """
         Generating set (with orders) for bilinearized contact homology over Z,
         for the ordered pair (aug0, aug1) (aug1 omitted -- diagonal). Same
-        validation and guards as bilin_hom_z; see its docstring and
-        notes/bilin_hom_z_plan_revised.md.
+        validation and guards as bilin_hom_z; see its docstring.
 
         For each grading, presents H_j = coker(d_in: C_{j+1} -> ker(d_out)):
         a Z-basis K of ker(d_out) (via _int_kernel_basis), the presentation
@@ -3779,8 +3769,7 @@ class DGA:
         (aug0, aug1) (bilinearized, Bourgeois-Chantraine) when aug1 is given.
 
         aug0, aug1 must both be grading_mod-graded augmentations of this DGA
-        (e.g. drawn from self.augmentations(grading_mod=grading_mod)). Unlike
-        the single-augmentation differential's old abelianized format, the
+        (e.g. drawn from self.augmentations(grading_mod=grading_mod)). The
         noncommutative word format keeps each basepoint letter's position, so
         the aug0/aug1 split is well-defined regardless of whether
         aug0(t_c) == aug1(t_c) -- no agree-on-λ requirement.
@@ -4507,10 +4496,10 @@ class Augmentation:
 
         # Precompute: ordered pair (a,b) → generators whose d2 contains (a,b).
         # DGA.differential's word order is the reverse of the m2 formula's
-        # left-to-right product convention (see notes/z2_unification_plan.md
-        # and check_d_squared's suffix-graded sign -- the internal word order
-        # is consistently the opposite-algebra one), so a 2-letter monomial
-        # (x, y) here encodes the pair (y, x) for m2 purposes.
+        # left-to-right product convention (see check_d_squared's
+        # suffix-graded sign -- the internal word order is consistently the
+        # opposite-algebra one), so a 2-letter monomial (x, y) here encodes
+        # the pair (y, x) for m2 purposes.
         pair_to_gens: Dict[tuple, List[int]] = {}
         for i, poly in enumerate(double_diff):
             for m in poly:
