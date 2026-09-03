@@ -16,7 +16,7 @@ url: "https://github.com/RobertLipshitz/Legendrian/"
 license: GPL-3.0
 preferred-citation:
     type: software
-    title: "legendrian.py (based on the Legendrian Knots.nb Mathematica notebook by Paul Melvin, Kirk Mangels, Alden Walker, Lenhard Ng, Joshua Sabloff, and Sumana Shrestha)"
+    title: "legendrian.py"
     authors:
     - family-names: "Lipshitz"
       given-names: "Robert"
@@ -28,7 +28,7 @@ preferred-citation:
     date-released: 2026-09-02
     doi: 10.5281/zenodo.22262455
     url: "https://github.com/RobertLipshitz/Legendrian/"
-    notes: "Based on the Legendrian Knots.nb Mathematica notebook by Paul Melvin, Kirk Mangels, Alden Walker, Lenhard Ng, Joshua Sabloff, and Sumana Shrestha."
+    notes: "Based on the Legendrian Knots.nb Mathematica notebook by Paul Melvin, Kirk Mangels, Alden Walker, Lenhard Ng, Joshua Sabloff, and Sumana Shrestha. Conversion and new code by Anthropic's Claude."
 references:
   - authors:
       - family-names: "Melvin"
