@@ -144,7 +144,12 @@ class GroundRing:
             other = GroundRing.from_str(modulus_or_str)
             self.modulus: int = other.modulus
         else:
-            self.modulus = int(modulus_or_str)
+            if isinstance(modulus_or_str, bool) or not isinstance(modulus_or_str, int):
+                raise TypeError(f'modulus must be an int, got {modulus_or_str!r}')
+            if modulus_or_str == 1 or modulus_or_str < 0:
+                raise ValueError(
+                    f'modulus must be 0 (Z[λ]) or at least 2 (Z/n), got {modulus_or_str}')
+            self.modulus = modulus_or_str
 
     def __repr__(self) -> str:
         if self.modulus == 0:
@@ -161,13 +166,15 @@ class GroundRing:
 
     @classmethod
     def Zn(cls, n: int) -> 'GroundRing':
-        """Return the ring Z/nZ.
+        """Return the ring Z/nZ, for n ≥ 2.
 
         Augmentation enumeration works for any n ≥ 2.  Row reduction and
         linearized-homology computations additionally require n to be prime
         (so that Z/nZ is a field); those methods raise NotImplementedError
-        for composite n.
+        for composite n.  (Z[λ] is GroundRing.ZLAMBDA, not Zn(0).)
         """
+        if n < 2:
+            raise ValueError(f'Zn requires n >= 2, got {n}')
         return cls(n)
 
     @classmethod
@@ -180,7 +187,7 @@ class GroundRing:
             return cls.ZLAMBDA
         m = re.match(r'[ZzFf](\d+)$', s)
         if m:
-            return cls(int(m.group(1)))
+            return cls.Zn(int(m.group(1)))
         raise ValueError(
             f'Unknown ground ring {s!r}. Use "Z2", "Zlambda", "Z3", "F3", etc.'
         )
@@ -922,7 +929,8 @@ def _eval_letter_z(letter, augm_dict: dict) -> int:
     return augm_dict[('lambda', c)] ** (k % 2)
 
 
-def _is_z_augmentation(dga: 'DGA', data: dict, grading_mod: int) -> Optional[Any]:
+def _is_z_augmentation(dga: 'DGA', data: dict, grading_mod: int,
+                       sysm: Optional['_AugSystem'] = None) -> Optional[Any]:
     """Check whether `data` is a genuine Z-valued augmentation of dga (which
     must be over Z[λ]): {gen: int} on grade-0 generators (for grading_mod),
     {('lambda', c): value} with value in {1, -1} per component, and ε∘∂ = 0
@@ -931,6 +939,9 @@ def _is_z_augmentation(dga: 'DGA', data: dict, grading_mod: int) -> Optional[Any
     DGA._augmentation_system's `conditions` already encodes, reused here via
     n=2 as an arbitrary placeholder modulus: conditions/grade0_gens/grade1_gens
     don't depend on n, only var_ranges/units do, which aren't used here).
+
+    sysm: optionally, dga._augmentation_system(dga.differential, grading_mod,
+    2, None), precomputed by a caller that checks many candidates.
 
     Returns None if valid; otherwise a key identifying the first failure, so
     the caller can build a precise error message without re-scanning:
@@ -942,7 +953,8 @@ def _is_z_augmentation(dga: 'DGA', data: dict, grading_mod: int) -> Optional[Any
         if data.get(('lambda', c)) not in (1, -1):
             return ('lambda', c)
 
-    sysm = dga._augmentation_system(dga.differential, grading_mod, 2, None)
+    if sysm is None:
+        sysm = dga._augmentation_system(dga.differential, grading_mod, 2, None)
     grade0_set = set(sysm.grade0_gens)
     for g in range(1, len(dga.gradings) + 1):
         if g not in grade0_set and data.get(g, 0) != 0:
@@ -1034,6 +1046,21 @@ def _homotopy_mat_zp(domain, rng, zn_d, gr, aug0_dict, aug1_dict, p):
 def _divisible(a: int, b: int) -> bool:
     """True iff a divides b. 0 divides only 0."""
     return b == 0 if a == 0 else b % a == 0
+
+
+def _check_grading_domain(rot: Union[int, Tuple[int, ...]], grading_mod: int) -> None:
+    """Raise ValueError unless grading_mod is a valid grading modulus for a
+    diagram with rotation number(s) rot: a non-negative int with
+    grading_mod | 2*rot_c for every component c (so grading_mod=0, the
+    Z-graded case, needs every rot_c = 0)."""
+    if isinstance(grading_mod, bool) or not isinstance(grading_mod, int) or grading_mod < 0:
+        raise ValueError(f'grading_mod must be a non-negative int, got {grading_mod!r}')
+    rots = rot if isinstance(rot, tuple) else (rot,)
+    if not all(_divisible(grading_mod, 2 * r) for r in rots):
+        raise ValueError(
+            f"grading_mod={grading_mod} is out of domain for this diagram; "
+            f"requires grading_mod | 2*rot_c for each component (rot={rot})"
+        )
 
 
 def _lch_divides(m: int, M: int) -> bool:
@@ -1334,10 +1361,10 @@ class Leg:
     all_lin_hom(...)    shorthand for self.dga(Z/modulus).all_lin_hom(...)
     rulings(grading_mod) cached per grading_mod
 
-    Link support: differential works for links over Z/2 and Z[λ₁,…,λₗ] (one
-    variable per component, basepoint at the last right cusp of each component).
-    Augmentations and all_lin_hom work for links over Z/2 when maslov is set and
-    grading_mod | 2*rot_c for every component. Z/n links are deferred.
+    Link support: the differential works for links over every ring (one basepoint
+    variable λ_c per component, at the last right cusp of that component), and
+    augmentations / all_lin_hom work for links over Z/n whenever
+    grading_mod | 2*rot_c for every component c.
 
     Visualization
     -------------
@@ -1380,7 +1407,13 @@ class Leg:
             self.num_cusps = _ncusps
             self.name = name if name is not None else repr(self.tangle)
         elif isinstance(input, list):
-            self.braid = list(input)  # type: ignore[assignment]  # runtime-checked: braid word
+            bad = next((x for x in input
+                        if isinstance(x, bool) or not isinstance(x, int) or x < 1), None)
+            if bad is not None:
+                raise ValueError(
+                    f'A braid word must be a list of positive ints (generator i is '
+                    f'sigma_i, 1-indexed); got entry {bad!r}')
+            self.braid = list(input)  # type: ignore[assignment]  # validated above
             self.name = name if name is not None else repr(self.braid)
         elif isinstance(input, str):
             m = re.match(r'^(.+)\.(\d+)$', input)
@@ -1426,9 +1459,10 @@ class Leg:
             return f'Leg({self.grid!r})'
         if hasattr(self, 'tangle'):
             return f'Leg({self.tangle!r})'
-        m = re.match(r'^(.+)\.\d+$', self.name)
-        canon = m.group(1) if m else self.name
-        if canon in ATLAS:
+        m = re.match(r'^(.+)\.(\d+)$', self.name)
+        canon, idx = (m.group(1), int(m.group(2))) if m else (self.name, 0)
+        entries = ATLAS.get(canon, [])
+        if idx < len(entries) and entries[idx] == self.braid:
             return f'Leg({self.name!r})'
         return f'Leg({self.braid!r})'
 
@@ -1838,38 +1872,6 @@ class Leg:
 
         return mu  # type: ignore[return-value]  # all entries are filled
 
-    @staticmethod
-    def _trugrad(b: List[int], i: int) -> int:
-        """Maslov grading of crossing i (1-indexed) in braid b."""
-        def grading_height(lst, height):
-            for index in lst:
-                if height == index or height == index + 1:
-                    height += 1 if (height + index) % 2 == 0 else -1
-            return height
-
-        def cusp(t):
-            return [t[0] - 1, 1] if t[0] % 2 == 0 else [t[0] + 1, -1]
-
-        beginlist = list(reversed(b[:i]))
-        endlist = b[i:]
-        startheight = beginlist[0]
-        result = 0
-        temp = [startheight, 0]
-        while True:
-            temp[0] = grading_height(endlist, temp[0])
-            temp = cusp(temp)
-            result += temp[1]
-            temp[0] = grading_height(list(reversed(endlist)), temp[0])
-            if temp[0] in (startheight, startheight + 1):
-                break
-            temp[0] = grading_height(beginlist, temp[0])
-            temp = cusp(temp)
-            result += temp[1]
-            temp[0] = grading_height(list(reversed(beginlist)), temp[0])
-            if temp[0] == startheight + 1:
-                break
-        return result
-
     @cached_property
     def grading(self) -> List[int]:
         mu = self.strand_potentials
@@ -1900,15 +1902,6 @@ class Leg:
         Each value is non-negative (the sign depends on an orientation choice
         that is not fixed by the plat-form data).
         """
-        if self.num_components == 1:
-            b = self.braid
-            if not b:
-                return 0
-            m = max(b)
-            h = m + 2 if m % 2 == 0 else m + 1
-            backend = list(reversed([h - x for x in b]))
-            return abs((self._trugrad(b, 1) + self._trugrad(backend, len(b))) // 2)
-
         # Each component is a single cycle of strands joined by cusp edges (every
         # strand meets exactly one left cusp and one right cusp).  At every cusp the
         # expected potential difference is +1 (μ[upper] = μ[lower] + 1).
@@ -1928,7 +1921,8 @@ class Leg:
             # Right cusp j: upper = final_perm[2j], lower = final_perm[2j+1].
             up, lo = final_perm[2 * j], final_perm[2 * j + 1]
             totals[comp_of[up]] += mu[up] - mu[lo] - 1
-        return tuple(abs(t // 2) for t in totals)
+        rots = tuple(abs(t // 2) for t in totals)
+        return rots[0] if self.num_components == 1 else rots
 
     def ruling_invariant(self, grading_mod: int = 0) -> Dict[int, int]:
         """Ruling polynomial as a dict mapping z-power to coefficient. See [CP05], [Fu03].
@@ -1936,12 +1930,7 @@ class Leg:
         divisibility filter on N(r)); otherwise enumerates rulings directly.
         Both paths raise ValueError for out-of-domain grading_mod."""
         if self._ruling_summary_cache is not None:
-            rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
-            if not all(_divisible(grading_mod, 2 * r) for r in rots):
-                raise ValueError(
-                    f"grading_mod={grading_mod} is out of domain for this diagram; "
-                    f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
-                )
+            _check_grading_domain(self.rot, grading_mod)
             total: Counter = Counter()
             for N, poly in self._ruling_summary_cache.items():
                 keep = (N == 0) if grading_mod == 0 else (N % grading_mod == 0)
@@ -2015,7 +2004,7 @@ class Leg:
         grading_mod: 0 = Z-graded, 1 = ungraded, n >= 2 = Z/n-graded.
         max_search: forwarded to DGA.augmentations (see its docstring).
         """
-        ring = GroundRing.Z2 if modulus == 2 else GroundRing.Zn(modulus)
+        ring = GroundRing.Zn(modulus)
         return self.dga(ring).augmentations(grading_mod=grading_mod, max_search=max_search)
 
     def one_aug(
@@ -2030,7 +2019,7 @@ class Leg:
         Delegates to self.dga(Z/modulus).one_aug(...); see that method for the
         backtracking search, the simplify option, and max_nodes.
         """
-        ring = GroundRing.Z2 if modulus == 2 else GroundRing.Zn(modulus)
+        ring = GroundRing.Zn(modulus)
         return self.dga(ring).one_aug(grading_mod=grading_mod, simplify=simplify,
                                       max_nodes=max_nodes)
 
@@ -2076,13 +2065,9 @@ class Leg:
                 candidates = [upd for ar in current
                               for upd in [update_ruling(ar, xing, False, global_i)]
                               if upd is not None]
-            seen, deduped = set(), []
-            for ar in candidates:
-                key = (tuple(ar[0]), tuple(tuple(pair) for pair in ar[1]))
-                if key not in seen:
-                    seen.add(key)
-                    deduped.append(ar)
-            current = deduped
+            # No deduplication needed: each candidate carries its own switch
+            # list, which determines its configuration uniquely.
+            current = candidates
             if verbose:
                 sw_marker = " [switchable]" if global_i in sw else ""
                 print(f"{prefix}crossing {global_i} (σ_{xing}){sw_marker}: "
@@ -2101,12 +2086,7 @@ class Leg:
         Requires grading_mod | 2*rot_c for every component c (grading_mod=0
         requires rot_c = 0); raises ValueError otherwise.
         """
-        rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
-        if not all(_divisible(grading_mod, 2 * r) for r in rots):
-            raise ValueError(
-                f"grading_mod={grading_mod} is out of domain for this diagram; "
-                f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
-            )
+        _check_grading_domain(self.rot, grading_mod)
         if grading_mod not in self._rulings_cache:
             b = self.braid
             n = len(b)
@@ -2179,7 +2159,7 @@ class Leg:
         Returns List[Dict[int,int]], or List[str] if as_str=True.
         max_search: forwarded to DGA.all_lin_hom / augmentations (see their docstrings).
         """
-        ring = GroundRing.Z2 if modulus == 2 else GroundRing.Zn(modulus)
+        ring = GroundRing.Zn(modulus)
         return self.dga(ring).all_lin_hom(grading_mod=grading_mod, as_str=as_str,
                                           max_search=max_search)
 
@@ -2412,15 +2392,18 @@ class Leg:
         strands = self._trace_braid()
         extra_w = 0.8 if label_generators else 0.0
         fig, ax = plt.subplots(figsize=(max(4, len(b) * 0.8) + extra_w, 3))
+        try:
+            from scipy.interpolate import make_interp_spline  # type: ignore[import-untyped]
+        except ImportError:
+            make_interp_spline = None  # optional: fall back to polylines
         for k, strand in enumerate(strands):
             xs = np.array(range(1, len(strand) + 1), dtype=float)
             ys = np.array(strand, dtype=float)
-            t_fine = np.linspace(xs[0], xs[-1], 300)
-            try:
-                from scipy.interpolate import make_interp_spline  # type: ignore[import-untyped]
+            if make_interp_spline is not None:
+                t_fine = np.linspace(xs[0], xs[-1], 300)
                 spl = make_interp_spline(xs, ys, k=min(2, len(xs) - 1))
                 ax.plot(t_fine, spl(t_fine), color=_strand_color(k), linewidth=2)
-            except Exception:
+            else:
                 ax.plot(xs, ys, color=_strand_color(k), linewidth=2)
         if label_generators:
             _bbox = dict(boxstyle='round,pad=0.15', facecolor='white',
@@ -2539,13 +2522,17 @@ class DGA:
               n=2 is just another prime; λ letters stay symbolic, evaluating to
               the only unit 1)
 
-    Methods
-    -------
-    augmentations(grading_mod, lambda_values)  List[Augmentation], cached per (grading_mod, lambda_values)
-    lin_hom(grading_mod)        List[Dict[int,int]], cached per grading_mod
-    check_d_squared()           bool  (Z/2 and Z[λ] only)
-    aug_count(grading_mod)      float  normalized augmentation number (Z/2, Z/p)
-    print_differential()        print d(a[i]) for each generator
+    Main methods (see each docstring, and the README, for the full list)
+    -------------------------------------------------------------------
+    augmentations(grading_mod, ...)  all augmentations (Z/n); cached
+    one_aug(grading_mod, ...)        a single augmentation, or None
+    all_lin_hom(grading_mod)         distinct Poincaré-Chekanov polynomials; cached
+    lin_hom(aug0, aug1=None, ...)    (bi)linearized Poincaré-Chekanov polynomial
+    bilin_hom_z(aug0, aug1=None)     (bi)linearized homology over Z (Z[λ] DGA)
+    simplify()                       smaller DGA by algebraic handle cancellation
+    check_d_squared()                bool, any ring
+    aug_count(grading_mod)           normalized augmentation number (Z/2, Z/p)
+    print_differential()             print d(a[i]) for each generator
     """
 
     def __init__(self, leg: Optional[Leg], ring: GroundRing) -> None:
@@ -2651,17 +2638,18 @@ class DGA:
             return (list(reversed(pos(u_path))) + pos(l_path), coeff)
 
         def glue_lists_enhanced(ub, lbenhanced):
+            # Every glued (upper, lower) pair is a distinct disk and is counted
+            # once; coincident words are summed by the caller.  (A former
+            # dedup-by-word step here never fired on any atlas diagram, and could
+            # only ever have dropped a genuine disk.)
             p = len(ub) - 1
-            seen, result = set(), []
+            result = []
             for j in range(1, p + 1):
                 for u_path in ub[j]:
                     for lb_term in lbenhanced[j]:
                         g = glue_enhanced(u_path, lb_term)
                         if g is not None:
-                            key = (tuple(g[0]), g[1])
-                            if key not in seen:
-                                seen.add(key)
-                                result.append(g)
+                            result.append(g)
             return result
 
         def diff_enhanced():
@@ -2913,12 +2901,7 @@ class DGA:
                 'Augmentations are not computed directly over Z[λ]. '
                 'Use leg.dga(GroundRing.Z2) or leg.dga(GroundRing.Zn(p)).'
             )
-        _rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
-        if not all(_divisible(grading_mod, 2 * r) for r in _rots):
-            raise ValueError(
-                f"grading_mod={grading_mod} is out of domain for this diagram; "
-                f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
-            )
+        _check_grading_domain(self.rot, grading_mod)
         modulus = self.ring.modulus
         num_comp = self.num_components
         if modulus > 2:
@@ -3076,12 +3059,7 @@ class DGA:
                 'Augmentations are not computed directly over Z[λ]. '
                 'Use leg.dga(GroundRing.Z2) or leg.dga(GroundRing.Zn(p)).'
             )
-        _rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
-        if not all(_divisible(grading_mod, 2 * r) for r in _rots):
-            raise ValueError(
-                f"grading_mod={grading_mod} is out of domain for this diagram; "
-                f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
-            )
+        _check_grading_domain(self.rot, grading_mod)
 
         # Ground-ring modulus and λ-value choice, matching augmentations()'s
         # default-call convention so a proven emptiness can be recorded for it.
@@ -3365,6 +3343,26 @@ class DGA:
             aug1 = aug0
         return self._dim_homology_zn(place, aug0, aug1)
 
+    def _graded_spaces(self, grading_mod: int):
+        """(spaces, grade_key): generators (1-indexed) grouped by grade, and the
+        map sending an integer grade to its key in spaces.
+
+        grading_mod=0 keys spaces by literal grade over the full contiguous range
+        [min, max] (interior gaps appear as empty spaces); grading_mod=n >= 1
+        keys by grade mod n (only residues that occur).  A neighbouring grade
+        absent from spaces contributes an empty domain/range, i.e. a rank-0 map.
+        """
+        gr = self.gradings
+        if grading_mod == 0:
+            spaces: Dict[int, List[int]] = {g: [] for g in range(min(gr), max(gr) + 1)}
+            for i, g in enumerate(gr):
+                spaces[g].append(i + 1)
+            return spaces, (lambda g: g)
+        spaces = {}
+        for i, g in enumerate(gr):
+            spaces.setdefault(g % grading_mod, []).append(i + 1)
+        return spaces, (lambda g: g % grading_mod)
+
     def _lin_hom_as_dict(self, aug0: 'Augmentation', aug1: 'Augmentation',
                           grading_mod: int) -> Dict[int, int]:
         """
@@ -3378,34 +3376,7 @@ class DGA:
         contribution between the merged classes, which is required when skip-in-ℤ
         terms still land in the correct ℤ/n grade.
         """
-        gr = self.gradings
-        n = grading_mod
-
-        # One loop for every ring (Z/2 included -- 2 is just another prime) and
-        # for grading_mod=0 and grading_mod>=1 alike -- grading_mod=0 keys
-        # spaces by literal grade (no wraparound, contiguous over the full
-        # [min_g, max_g] range so interior gaps still appear as empty spaces);
-        # grading_mod=n wraps keys mod n. A neighbor grade absent from spaces
-        # (out of range, or an empty gap) contributes an empty domain/range to
-        # _bilin_diff_mat_zp, whose rank is 0 -- this is what the old
-        # grading_mod=0 code's boundary-cased top/bottom grades amounted to.
-        if n == 0:
-            max_g, min_g = max(gr), min(gr)
-            spaces = {g: [] for g in range(min_g, max_g + 1)}
-            for i, g in enumerate(gr):
-                spaces[g].append(i + 1)
-
-            def grade_key(g: int) -> int:
-                return g
-        else:
-            from collections import defaultdict
-            spaces = defaultdict(list)
-            for i, g in enumerate(gr):
-                spaces[g % n].append(i + 1)
-
-            def grade_key(g: int) -> int:
-                return g % n
-
+        spaces, grade_key = self._graded_spaces(grading_mod)
         zn_d = self.differential
         if self.ring == GroundRing.Z2:
             aug0_dict, aug1_dict = self._z2_aug_dict(aug0.data), self._z2_aug_dict(aug1.data)
@@ -3413,13 +3384,16 @@ class DGA:
         else:
             aug0_dict, aug1_dict = aug0.data, aug1.data
             p = self.ring.modulus
+        # rank_out[j] = rank of the differential out of grade j (into grade j-1);
+        # the incoming differential of grade j is the outgoing one of grade j+1.
+        rank_out = {
+            j: _rank_zn(_bilin_diff_mat_zp(spaces[j], spaces.get(grade_key(j - 1), []),
+                                           zn_d, aug0_dict, aug1_dict, p), p)
+            for j in spaces
+        }
         result = {}
-        for j in list(spaces):
-            mat_out = _bilin_diff_mat_zp(spaces[j], spaces.get(grade_key(j - 1), []),
-                                          zn_d, aug0_dict, aug1_dict, p)
-            mat_in  = _bilin_diff_mat_zp(spaces.get(grade_key(j + 1), []), spaces[j],
-                                          zn_d, aug0_dict, aug1_dict, p)
-            dim = (len(spaces[j]) - _rank_zn(mat_out, p) - _rank_zn(mat_in, p))
+        for j in spaces:
+            dim = len(spaces[j]) - rank_out[j] - rank_out.get(grade_key(j + 1), 0)
             if dim:
                 result[j] = dim
         return result
@@ -3433,39 +3407,26 @@ class DGA:
         since Z-homology can have torsion: free_rank = dim C_j -
         rank(mat_out) - rank(mat_in), torsion = mat_in's invariant factors
         > 1. Gradings with (0, []) omitted."""
-        gr = self.gradings
-        n = grading_mod
-        if n == 0:
-            max_g, min_g = max(gr), min(gr)
-            spaces: Dict[int, List[int]] = {g: [] for g in range(min_g, max_g + 1)}
-            for i, g in enumerate(gr):
-                spaces[g].append(i + 1)
-
-            def grade_key(g: int) -> int:
-                return g
-        else:
-            from collections import defaultdict
-            spaces = defaultdict(list)
-            for i, g in enumerate(gr):
-                spaces[g % n].append(i + 1)
-
-            def grade_key(g: int) -> int:
-                return g % n
-
+        spaces, grade_key = self._graded_spaces(grading_mod)
         z_d = self.differential
         aug0_dict, aug1_dict = aug0.data, aug1.data
+        # Smith normal form diagonal of the differential out of each grade j,
+        # computed once; the incoming differential of grade j is the outgoing
+        # one of grade j+1.
+        diag_out: Dict[int, List[int]] = {}
+        for j in spaces:
+            mat = _bilin_diff_mat_z(spaces[j], spaces.get(grade_key(j - 1), []),
+                                    z_d, aug0_dict, aug1_dict)
+            D, _, _ = _smith_normal_form(mat) if mat and mat[0] else ([], None, None)
+            r = min(len(D), len(D[0])) if D else 0
+            diag_out[j] = [D[i][i] for i in range(r)]
         result: Dict[int, Tuple[int, List[int]]] = {}
-        for j in list(spaces):
-            mat_out = _bilin_diff_mat_z(spaces[j], spaces.get(grade_key(j - 1), []),
-                                        z_d, aug0_dict, aug1_dict)
-            mat_in  = _bilin_diff_mat_z(spaces.get(grade_key(j + 1), []), spaces[j],
-                                        z_d, aug0_dict, aug1_dict)
-            D_in, _, _ = _smith_normal_form(mat_in)
-            r_in = min(len(D_in), len(D_in[0])) if D_in else 0
-            diag_in = [D_in[i][i] for i in range(r_in)]
+        for j in spaces:
+            rank_out = sum(1 for d in diag_out[j] if d != 0)
+            diag_in = diag_out.get(grade_key(j + 1), [])
             rank_in = sum(1 for d in diag_in if d != 0)
             torsion = sorted(d for d in diag_in if d not in (0, 1))
-            free_rank = len(spaces[j]) - _int_rank(mat_out) - rank_in
+            free_rank = len(spaces[j]) - rank_out - rank_in
             if free_rank or torsion:
                 result[j] = (free_rank, torsion)
         return result
@@ -3529,12 +3490,7 @@ class DGA:
                 f'aug0 and aug1 must both be grading_mod={grading_mod}-graded '
                 f'(got aug0.grading_mod={aug0.grading_mod}, aug1.grading_mod={aug1.grading_mod})'
             )
-        _rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
-        if not all(_divisible(grading_mod, 2 * r) for r in _rots):
-            raise ValueError(
-                f"grading_mod={grading_mod} is out of domain for this diagram; "
-                f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
-            )
+        _check_grading_domain(self.rot, grading_mod)
         for name, aug in (('aug0', aug0), ('aug1', aug1)):
             bad = _is_z_augmentation(self, aug.data, grading_mod)
             if bad is None:
@@ -3574,7 +3530,7 @@ class DGA:
         the identity of the quotient and are never listed), and the
         representative is a cycle in C_j (mat_out @ rep == 0 over Z) given as
         integer (generator, coefficient) pairs -- the Z analogue of
-        Augmentation.cohomology_basis's (gen, coeff) pairs. This is a
+        Augmentation.homology_basis's (gen, coeff) pairs. This is a
         *generating set*, not a basis: unlike a vector-space basis, the
         specific representative and the split between which classes get
         which order are artifacts of the SNF computation, not canonical.
@@ -3582,34 +3538,19 @@ class DGA:
         """
         aug1 = self._validate_bilin_hom_z_args(aug0, aug1, grading_mod)
 
-        gr = self.gradings
-        n = grading_mod
-        if n == 0:
-            max_g, min_g = max(gr), min(gr)
-            spaces: Dict[int, List[int]] = {g: [] for g in range(min_g, max_g + 1)}
-            for i, g in enumerate(gr):
-                spaces[g].append(i + 1)
-
-            def grade_key(g: int) -> int:
-                return g
-        else:
-            from collections import defaultdict
-            spaces = defaultdict(list)
-            for i, g in enumerate(gr):
-                spaces[g % n].append(i + 1)
-
-            def grade_key(g: int) -> int:
-                return g % n
-
+        spaces, grade_key = self._graded_spaces(grading_mod)
         z_d = self.differential
         aug0_dict, aug1_dict = aug0.data, aug1.data
+        # Differential out of each grade, built once; grade j's incoming
+        # differential is grade j+1's outgoing one.
+        mats_out = {j: _bilin_diff_mat_z(spaces[j], spaces.get(grade_key(j - 1), []),
+                                         z_d, aug0_dict, aug1_dict)
+                    for j in spaces}
         result: Dict[int, List[Tuple[Any, List[Tuple[int, int]]]]] = {}
-        for j in list(spaces):
+        for j in spaces:
             domain = spaces[j]
-            mat_out = _bilin_diff_mat_z(domain, spaces.get(grade_key(j - 1), []),
-                                        z_d, aug0_dict, aug1_dict)
-            mat_in  = _bilin_diff_mat_z(spaces.get(grade_key(j + 1), []), domain,
-                                        z_d, aug0_dict, aug1_dict)
+            mat_out = mats_out[j]
+            mat_in = mats_out.get(grade_key(j + 1), [])
             K = _int_kernel_basis(mat_out, len(domain))
             m = len(K)
             if m == 0:
@@ -3637,7 +3578,8 @@ class DGA:
                 result[j] = gens
         return result
 
-    def lin_hom_summary(self, format: bool = False):
+    def lin_hom_summary(self, format: bool = False,
+                        max_search: Optional[int] = _USE_DEFAULT_AUG_LIMIT):
         """
         Compact summary of all m-graded linearized-homology collections at once.
 
@@ -3654,6 +3596,10 @@ class DGA:
         The full m-graded collection is recovered by all_lin_hom(m) (union over
         buckets M' with m | M' of coarsen(·, m)). Not supported over Z[λ];
         homology dims require a prime field.
+
+        max_search: forwarded to augmentations(grading_mod=1) (see its
+        docstring); only affects the first computation, since the result is
+        cached.
         """
         if self.ring == GroundRing.ZLAMBDA:
             raise NotImplementedError('lin_hom_summary not implemented over Z[λ]')
@@ -3664,7 +3610,7 @@ class DGA:
             modulus = self.ring.modulus
 
             records = []  # (M, poly_fine, rep_aug)
-            for eps in self.augmentations(grading_mod=1):
+            for eps in self.augmentations(grading_mod=1, max_search=max_search):
                 if modulus == 2:
                     support = list(eps.data)
                 else:
@@ -3716,12 +3662,7 @@ class DGA:
             raise NotImplementedError('all_lin_hom not implemented over Z[λ]')
         if grading_mod not in self._lin_hom_cache:
             if self._lin_hom_summary_cache is not None:
-                rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
-                if not all(_divisible(grading_mod, 2 * r) for r in rots):
-                    raise ValueError(
-                        f"grading_mod={grading_mod} is out of domain for this diagram; "
-                        f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
-                    )
+                _check_grading_domain(self.rot, grading_mod)
                 seen: set = set()
                 results: List[Tuple[Dict[int, int], 'Augmentation']] = []
                 for M, prims in self._lin_hom_summary_cache.items():
@@ -3779,10 +3720,8 @@ class DGA:
         the aug0/aug1 split is well-defined regardless of whether
         aug0(t_c) == aug1(t_c) -- no agree-on-λ requirement.
 
-        Computes a single pair directly (no all-pairs enumeration); for k
-        augmentations an O(k²) sweep is left to a future homotopy-class
-        bucketing pass. Not supported over Z[λ] (augmentations aren't computed
-        there).
+        Computes a single pair directly. Not supported over Z[λ]
+        (augmentations aren't computed there; see bilin_hom_z).
         """
         if aug1 is None:
             aug1 = aug0
@@ -3795,12 +3734,7 @@ class DGA:
                 f'aug0 and aug1 must both be grading_mod={grading_mod}-graded '
                 f'(got aug0.grading_mod={aug0.grading_mod}, aug1.grading_mod={aug1.grading_mod})'
             )
-        _rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
-        if not all(_divisible(grading_mod, 2 * r) for r in _rots):
-            raise ValueError(
-                f"grading_mod={grading_mod} is out of domain for this diagram; "
-                f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
-            )
+        _check_grading_domain(self.rot, grading_mod)
         poly = self._lin_hom_as_dict(aug0, aug1, grading_mod)
         return _format_poincare(poly) if as_str else poly
 
@@ -3827,12 +3761,7 @@ class DGA:
                 f'aug0 and aug1 must both be grading_mod={grading_mod}-graded '
                 f'(got aug0.grading_mod={aug0.grading_mod}, aug1.grading_mod={aug1.grading_mod})'
             )
-        _rots = self.rot if isinstance(self.rot, tuple) else (self.rot,)
-        if not all(_divisible(grading_mod, 2 * r) for r in _rots):
-            raise ValueError(
-                f"grading_mod={grading_mod} is out of domain for this diagram; "
-                f"requires grading_mod | 2*rot_c for each component (rot={self.rot})"
-            )
+        _check_grading_domain(self.rot, grading_mod)
         if self.ring != GroundRing.Z2 and not _is_prime(self.ring.modulus):
             raise NotImplementedError(
                 f'aug_homotopic requires a field coefficient ring; '
@@ -3877,14 +3806,15 @@ class DGA:
     ) -> List[List['Augmentation']]:
         """
         Partition augmentations(grading_mod) into DGA-homotopy classes (cf.
-        [NRSSZ, Augmentations are Sheaves, Section 5.3.2]) via pairwise
-        aug_homotopic tests, unioned by a union-find structure. Not over Z[λ].
+        [NRSSZ, Augmentations are Sheaves, Section 5.3.2]), by testing each
+        augmentation with aug_homotopic against one representative of each class
+        found so far. Not over Z[λ].
 
-        max_search: upper bound on the number of pairwise solvability tests
-        (k*(k-1)/2 for k augmentations) attempted; raises AugSearchLimitError
-        before doing the work if exceeded, mirroring augmentations()'s own
-        guard. When omitted, resolves to DEFAULT_AUG_SEARCH_LIMIT at call time.
-        Pass max_search=None to disable the check.
+        max_search: raises AugSearchLimitError, before doing any tests, if the
+        worst-case number of solvability tests, k*(k-1)/2 for k augmentations,
+        exceeds it. (The actual number is at most k times the number of
+        classes.) When omitted, resolves to DEFAULT_AUG_SEARCH_LIMIT at call
+        time. Pass max_search=None to disable the check.
         """
         if max_search is _USE_DEFAULT_AUG_LIMIT:
             max_search = DEFAULT_AUG_SEARCH_LIMIT
@@ -4081,23 +4011,6 @@ class DGA:
         def is_grade0(x: int) -> bool:
             return x == 0 if gm == 0 else x % gm == 0
 
-        if self.ring == GroundRing.Z2:
-            eps = set(aug.data)  # B generators sent to 1
-            src_data = []
-            for g in range(1, len(gr) + 1):
-                if not is_grade0(gr[g - 1]):
-                    continue
-                if g in survivor_map:
-                    val = 1 if survivor_map[g] in eps else 0
-                else:
-                    val = 0
-                    for word in proj[g]:
-                        if all(b in eps for b in word):
-                            val ^= 1
-                if val:
-                    src_data.append(g)
-            return Augmentation(sorted(src_data), source, gm)
-
         if self.ring == GroundRing.ZLAMBDA:
             aug_dict = aug.data  # dict over B generators (int) and ('lambda', c) units (+-1)
             src_data = {k: v for k, v in aug_dict.items() if isinstance(k, tuple)}
@@ -4116,8 +4029,12 @@ class DGA:
                     src_data[g] = val
             return Augmentation(src_data, source, gm)
 
+        # Z/n, Z/2 included: Z/2's list-format data is normalized to a dict
+        # (basepoint letters -> 1) so that words containing basepoint letters
+        # are evaluated, not silently dropped.
+        is_z2 = self.ring == GroundRing.Z2
         n = self.ring.modulus
-        aug_dict = aug.data  # dict over B generators and ('lambda', c) units
+        aug_dict = self._z2_aug_dict(aug.data) if is_z2 else aug.data
         # λ-values are basepoint data, untouched by simplify -- copy them through.
         src_data = {k: v for k, v in aug_dict.items() if isinstance(k, tuple)}
         for g in range(1, len(gr) + 1):
@@ -4133,6 +4050,9 @@ class DGA:
                         term = (term * _eval_letter(letter, aug_dict, n)) % n
                     val = (val + term) % n
                 src_data[g] = val
+        if is_z2:
+            return Augmentation(sorted(g for g, v in src_data.items()
+                                       if isinstance(g, int) and v), source, gm)
         return Augmentation(src_data, source, gm)
 
     def z_augmentations(
@@ -4235,6 +4155,7 @@ class DGA:
             return x if x <= hi else None
 
         n_gens = len(s.gradings)
+        s_sysm = s._augmentation_system(s.differential, grading_mod, 2, None)
         found = []
         for combo in product(*aug_lists):
             combo_d = [as_dict(a) for a in combo]
@@ -4250,7 +4171,7 @@ class DGA:
             if not in_range:
                 continue
             data[('lambda', 0)] = -1
-            if _is_z_augmentation(s, data, grading_mod) is None:
+            if _is_z_augmentation(s, data, grading_mod, s_sysm) is None:
                 found.append(Augmentation(data, s, grading_mod))
 
         return [s.pullback_augmentation(a) for a in found]
@@ -4276,8 +4197,8 @@ class Augmentation:
     Properties / methods
     --------------------
     lin_hom                Dict[int, int]  Poincaré-Chekanov polynomial (cached)
-    cohomology_basis(other=None)
-                            basis for (bilinearized, if other given) cohomology;
+    homology_basis(other=None)
+                            basis for (bilinearized, if other given) homology;
                             Z/2 and prime Z/p
     bilin_hom_z(other=None)
                             free ranks/torsion of (bilinearized, if other given)
@@ -4320,12 +4241,12 @@ class Augmentation:
         """Format self.lin_hom as a Poincaré polynomial string in t."""
         return _format_poincare(self.lin_hom)
 
-    def cohomology_basis(self, other: Optional['Augmentation'] = None):
+    def homology_basis(self, other: Optional['Augmentation'] = None):
         """
-        Basis for the (bilinearized, if other is given) linearized cohomology
+        Basis for the (bilinearized, if other is given) linearized homology
         of the ordered pair (self, other). other=None (default) is the
         diagonal other=self, recovering the original single-augmentation
-        cohomology. Z/2 and prime Z/p; not Z[λ] or composite Z/n (homology
+        homology. Z/2 and prime Z/p; not Z[λ] or composite Z/n (homology
         dimensions require a field).
 
         Not cached (recomputed on every call) -- matches DGA.bilin_hom's style.
@@ -4339,13 +4260,13 @@ class Augmentation:
         Returns ``List[List[List[Tuple[int, int]]]]``:
           - Outer list: one entry per grading space, ordered highest grade first
             (same order as ``DGA._gens_spaces``).
-          - Middle list: basis vectors for the cohomology at that grade.
+          - Middle list: basis vectors (cycle representatives) for the homology at that grade.
           - Inner list: the basis vector as ``(generator, coefficient)`` pairs —
             1-indexed generator numbers with their nonzero ``Z/p`` coefficient
             (always ``1`` over Z/2). Zero-coefficient generators are omitted.
 
         Example: ``[[[(4, 1)]], [[(1, 1), (3, 1)], [(2, 1)]]]`` means the
-        highest-grade cohomology is 1-dimensional spanned by ``a_4``, and the
+        highest-grade homology is 1-dimensional spanned by ``a_4``, and the
         next grade is 2-dimensional spanned by ``a_1 + a_3`` and ``a_2``. Over
         Z/3 a vector like ``[(1, 2), (2, 1)]`` denotes ``2·a_1 + a_2``.
         """
@@ -4355,10 +4276,10 @@ class Augmentation:
             raise ValueError('other must be an augmentation of the same DGA')
         ring = self.dga.ring
         if ring == GroundRing.ZLAMBDA:
-            raise NotImplementedError('cohomology_basis not implemented over Z[λ]')
+            raise NotImplementedError('homology_basis not implemented over Z[λ]')
         if ring != GroundRing.Z2 and not _is_prime(ring.modulus):
             raise NotImplementedError(
-                f'cohomology_basis requires a field coefficient ring; '
+                f'homology_basis requires a field coefficient ring; '
                 f'Z/{ring.modulus} is not a field (n must be prime).'
             )
 
@@ -4435,11 +4356,12 @@ class Augmentation:
     def double_products(self, return_dual_basis: bool = False):
         """Cup-product table on linearized cohomology (Z/2 only). See [CEKSW11].
 
-        Returns ``(table, co_basis)`` where ``co_basis`` is a flat list of cohomology basis
-        vectors (1-indexed generator lists, highest grade first, matching ``cohomology_basis``)
-        and ``table[j][k]`` is the product of ``co_basis[j]`` and ``co_basis[k]``: either
-        ``'.'`` (zero) or a list of 0-indexed positions into ``co_basis`` whose F_2 sum equals
-        the product class.  Degree convention: |m₂(α,β)| = |α| + |β| + 1.
+        Returns ``(table, co_basis)`` where ``co_basis`` is a flat list of homology basis
+        vectors (chain cycles as 1-indexed generator lists, highest grade first, matching
+        ``homology_basis``); the cohomology basis is the Kronecker dual of this one,
+        and ``table[j][k]`` is the product of the cohomology classes dual to ``co_basis[j]``
+        and ``co_basis[k]``: either ``'.'`` (zero) or a list of 0-indexed positions into
+        ``co_basis`` whose dual classes sum (over F_2) to the product.  Degree convention: |m₂(α,β)| = |α| + |β| + 1.
 
         If ``return_dual_basis=True``, also returns ``dual_co_basis`` — the list of
         cochain-cocycle representatives (Kronecker-dual to ``co_basis``) used as m₂ inputs.
@@ -4458,11 +4380,11 @@ class Augmentation:
         n_spaces = len(gs)
 
         # co_basis: chain-cycle representatives (for decode and return value).
-        # cohomology_basis returns (gen, coeff) pairs; over Z/2 coeff is always 1,
+        # homology_basis returns (gen, coeff) pairs; over Z/2 coeff is always 1,
         # so we keep only the generator supports here.
-        cohomology_basis = [[[g for g, _ in vec] for vec in space]
-                            for space in self.cohomology_basis()]
-        co_basis = [gen for space in cohomology_basis for gen in space]
+        hom_basis = [[[g for g, _ in vec] for vec in space]
+                     for space in self.homology_basis()]
+        co_basis = [gen for space in hom_basis for gen in space]
         co_basis_sets = [set(cb) for cb in co_basis]
 
         # dual_co_basis: cochain-cocycle representatives, Kronecker-dual to co_basis.
@@ -4471,7 +4393,7 @@ class Augmentation:
         dual_co_basis: List[List[int]] = []
         for k in range(1, n_spaces + 1):
             space = gs[k - 1]
-            space_chain_cycles = cohomology_basis[k - 1]
+            space_chain_cycles = hom_basis[k - 1]
             if not space or not space_chain_cycles:
                 continue
             n_k = len(space)
@@ -4487,9 +4409,7 @@ class Augmentation:
                     n_prev = len(mat_in[0])
                     mat_in_T = [[mat_in[j][i] for j in range(n_k)]
                                 for i in range(n_prev)]
-                    cocycle_ker = _null_space_f2(mat_in_T) or [
-                        [1 if i == j else 0 for j in range(n_k)] for i in range(n_k)
-                    ]
+                    cocycle_ker = _null_space_f2(mat_in_T)
                 else:
                     cocycle_ker = [
                         [1 if i == j else 0 for j in range(n_k)] for i in range(n_k)

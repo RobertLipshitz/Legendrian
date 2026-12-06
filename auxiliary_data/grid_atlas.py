@@ -27,9 +27,10 @@ K6_3   = 6_3 = m(6_3)  (self-mirror; stored once under K6_3)
 K8_19  = 8_19 (subscript becomes underscore), etc.
 K11n38 = 11n38  (Hoste-Thistlethwaite non-alternating notation)
 
-Multiple representatives are stored as a list; access via
-  Leg('K5_2.0')  →  Leg(GRID_ATLAS['K5_2'][0])
-  Leg('K5_2.1')  →  Leg(GRID_ATLAS['K5_2'][1])
+Multiple representatives are stored as a list, indexed like ATLAS:
+GRID_ATLAS['K5_2'][i] and Leg('K5_2.i') are the same Legendrian knot, but
+generally *different front diagrams* (the ATLAS braid words were chosen
+separately), so braid words, generator counts and generator numbering differ.
 
 Some entries (marked with * in the source) have representatives of
 different grid sizes within the same knot type; these are included as

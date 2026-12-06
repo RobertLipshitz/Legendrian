@@ -32,10 +32,11 @@ This differs from the Rolfsen-style 'K8_19' names used in legendrian.py.
 
 Grid conventions (layer 1)
 --------------------------
-X_perm and O_perm are 0-indexed tuples (rows counted from the bottom).
-Column j has the X marker at row X_perm[j] and the O marker at row O_perm[j].
-Vertical strands pass over horizontal strands.  This matches the convention
-expected by Leg((X_perm, O_perm)).
+Layer1Entry.x_perm and .o_perm are 0-indexed tuples exactly as in the CSV,
+whose rows are counted from the *top*.  Column j has the X marker at row
+x_perm[j] and the O marker at row o_perm[j]; vertical strands pass over
+horizontal strands.  Leg((X_perm, O_perm)) counts rows from the bottom, so
+convert with to_leg_grid(entry) before constructing a Leg.
 
 Relation fields ('Legendrian Mirror', 'Orientation Reversal', …)
 -----------------------------------------------------------------

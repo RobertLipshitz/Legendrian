@@ -523,11 +523,11 @@ class TestLinHomSummary:
 
 
 # ---------------------------------------------------------------------------
-# Section 4b: Cohomology basis
+# Section 4b: Homology basis
 # ---------------------------------------------------------------------------
 
-class TestCohomologyBasis:
-    """cohomology_basis lengths match lin_hom; vectors are cycles and independent of image."""
+class TestHomologyBasis:
+    """homology_basis lengths match lin_hom; vectors are cycles and independent of image."""
 
     @staticmethod
     def _z2_augmentations_through_9():
@@ -544,25 +544,25 @@ class TestCohomologyBasis:
                 for augm in dga.augmentations():
                     yield dga, augm
 
-    def test_cohomology_basis_lengths_match_lin_hom(self):
+    def test_homology_basis_lengths_match_lin_hom(self):
         """At each grade, basis length equals lin_hom dimension for all atlas knots through 9x."""
         for dga, augm in self._z2_augmentations_through_9():
             max_g = max(dga.leg.grading)
             lh = augm.lin_hom
-            for k, space_basis in enumerate(augm.cohomology_basis()):
+            for k, space_basis in enumerate(augm.homology_basis()):
                 grade = max_g - k
                 expected = lh.get(grade, 0)
                 assert len(space_basis) == expected, (
-                    f"grade {grade}: cohomology_basis has {len(space_basis)} vectors, "
+                    f"grade {grade}: homology_basis has {len(space_basis)} vectors, "
                     f"lin_hom says {expected}"
                 )
 
-    def test_cohomology_basis_vectors_are_cycles(self):
-        """Every basis vector returned by cohomology_basis is in ker(linearized differential)."""
+    def test_homology_basis_vectors_are_cycles(self):
+        """Every basis vector returned by homology_basis is in ker(linearized differential)."""
         for dga, augm in self._z2_augmentations_through_9():
             gs = dga._gens_spaces
             ld = dga._bilin_diff_f2(augm, augm)
-            for k, space_basis in enumerate(augm.cohomology_basis()):
+            for k, space_basis in enumerate(augm.homology_basis()):
                 space = gs[k]
                 # No outgoing differential from the last grading space
                 if k + 1 >= len(gs) or not gs[k + 1]:
@@ -581,13 +581,13 @@ class TestCohomologyBasis:
                         f"basis vector {vec} at grade-space {k} is not a cycle"
                     )
 
-    def test_cohomology_basis_independent_of_image(self):
+    def test_homology_basis_independent_of_image(self):
         """Basis vectors together with im(incoming diff) are linearly independent.
         Equivalently: no basis vector (or their sum) is a boundary."""
         for dga, augm in self._z2_augmentations_through_9():
             gs = dga._gens_spaces
             ld = dga._bilin_diff_f2(augm, augm)
-            for k, space_basis in enumerate(augm.cohomology_basis()):
+            for k, space_basis in enumerate(augm.homology_basis()):
                 if not space_basis:
                     continue
                 space = gs[k]
@@ -610,16 +610,16 @@ class TestCohomologyBasis:
                 rank_im = _rank_f2(im_rows)
                 rank_combined = _rank_f2(im_rows + cohom_rows)
                 assert rank_combined == rank_im + len(cohom_rows), (
-                    f"grade-space {k}: cohomology_basis vectors not independent of image"
+                    f"grade-space {k}: homology_basis vectors not independent of image"
                 )
 
 
 # ---------------------------------------------------------------------------
-# Section 4b2: Bilinear / Z-p cohomology_basis (generalization of TestCohomologyBasis)
+# Section 4b2: Bilinear / Z-p homology_basis (generalization of TestHomologyBasis)
 # ---------------------------------------------------------------------------
 
-class TestBilinCohomologyBasis:
-    """cohomology_basis(other=None) over prime Z/p, and the off-diagonal
+class TestBilinHomologyBasis:
+    """homology_basis(other=None) over prime Z/p, and the off-diagonal
     (bilinearized) case for both Z/2 and Z/p -- cross-checked directly against
     DGA.lin_hom's independently-computed (rank/nullity, not basis) dimensions."""
 
@@ -630,10 +630,10 @@ class TestBilinCohomologyBasis:
                 max_g = max(dga.gradings)
                 for augm in dga.augmentations():
                     lh = augm.lin_hom
-                    for k, space_basis in enumerate(augm.cohomology_basis()):
+                    for k, space_basis in enumerate(augm.homology_basis()):
                         grade = max_g - k
                         assert len(space_basis) == lh.get(grade, 0), (
-                            f"{braid}/{ring} grade {grade}: cohomology_basis has "
+                            f"{braid}/{ring} grade {grade}: homology_basis has "
                             f"{len(space_basis)} vectors, lin_hom says {lh.get(grade, 0)}"
                         )
 
@@ -644,10 +644,10 @@ class TestBilinCohomologyBasis:
             augs = dga.augmentations()
             for e0, e1 in product(augs, augs):
                 bh = dga.lin_hom(e0, e1)
-                for k, space_basis in enumerate(e0.cohomology_basis(e1)):
+                for k, space_basis in enumerate(e0.homology_basis(e1)):
                     grade = max_g - k
                     assert len(space_basis) == bh.get(grade, 0), (
-                        f"{braid}/Z2 grade {grade}: cohomology_basis(other) has "
+                        f"{braid}/Z2 grade {grade}: homology_basis(other) has "
                         f"{len(space_basis)} vectors, lin_hom says {bh.get(grade, 0)}"
                     )
 
@@ -658,10 +658,10 @@ class TestBilinCohomologyBasis:
             augs = dga.augmentations()
             for e0, e1 in product(augs, augs):
                 bh = dga.lin_hom(e0, e1)
-                for k, space_basis in enumerate(e0.cohomology_basis(e1)):
+                for k, space_basis in enumerate(e0.homology_basis(e1)):
                     grade = max_g - k
                     assert len(space_basis) == bh.get(grade, 0), (
-                        f"M52_A/{ring} grade {grade}: cohomology_basis(other) has "
+                        f"M52_A/{ring} grade {grade}: homology_basis(other) has "
                         f"{len(space_basis)} vectors, lin_hom says {bh.get(grade, 0)}"
                     )
 
@@ -671,7 +671,7 @@ class TestBilinCohomologyBasis:
         e0 = dga1.augmentations()[0]
         e1 = dga2.augmentations()[0]
         with pytest.raises(ValueError, match='same DGA'):
-            e0.cohomology_basis(e1)
+            e0.homology_basis(e1)
 
     def test_bilin_basis_vectors_are_cycles_zp(self):
         """The returned Z/p (generator, coefficient) vectors are genuine cycles of
@@ -682,7 +682,7 @@ class TestBilinCohomologyBasis:
             gs = dga._gens_spaces
             augs = dga.augmentations()
             for e0, e1 in product(augs, augs):
-                for idx, space_basis in enumerate(e0.cohomology_basis(e1)):
+                for idx, space_basis in enumerate(e0.homology_basis(e1)):
                     space = gs[idx]
                     if idx + 1 >= len(gs) or not gs[idx + 1]:
                         continue  # no outgoing differential from the last space
@@ -2395,21 +2395,21 @@ class TestNotImplemented:
         with pytest.raises(NotImplementedError):
             _ = augm.lin_hom
 
-    def test_cohomology_basis_composite_zn_raises(self):
-        """Prime Z/p is supported (see TestBilinCohomologyBasis); composite Z/n
+    def test_homology_basis_composite_zn_raises(self):
+        """Prime Z/p is supported (see TestBilinHomologyBasis); composite Z/n
         is not, since homology dimensions require a field."""
         k = Leg(TREFOIL)
         bad_dga = DGA(k, GroundRing.Zn(4))
         augm = Augmentation({1: 1}, bad_dga)
         with pytest.raises(NotImplementedError):
-            augm.cohomology_basis()
+            augm.homology_basis()
 
-    def test_cohomology_basis_zlambda_raises(self):
+    def test_homology_basis_zlambda_raises(self):
         k = Leg(TREFOIL)
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
         augm = Augmentation({1: 1}, bad_dga)
         with pytest.raises(NotImplementedError):
-            augm.cohomology_basis()
+            augm.homology_basis()
 
 
 # ---------------------------------------------------------------------------
@@ -4988,3 +4988,75 @@ class TestTorsionLiteratureExamples:
                     v[domain.index(gen)] = coeff
                 dv = [order * x for x in v]
                 assert _is_in_z_image(mat_in, dv)
+
+
+# ============================================================
+# Section: December 2026 review fixes (input validation, Z/2 pullback)
+# ============================================================
+
+class TestInputValidation:
+    @pytest.mark.parametrize('braid', [[0], [-1], [2, 0, 2], [1.5], [2.0, 2, 2], [True]])
+    def test_bad_braid_entries_rejected(self, braid):
+        with pytest.raises(ValueError, match='positive ints'):
+            Leg(braid)
+
+    def test_empty_braid_still_allowed(self):
+        k = Leg([])
+        assert (k.tb, k.rot) == (-1, 0)
+
+    @pytest.mark.parametrize('make', [
+        lambda: GroundRing.Zn(1), lambda: GroundRing.Zn(0), lambda: GroundRing.Zn(-3),
+        lambda: GroundRing('Z0'), lambda: GroundRing('Z1'), lambda: GroundRing(1),
+    ])
+    def test_bad_moduli_rejected(self, make):
+        with pytest.raises(ValueError):
+            make()
+
+    def test_good_rings_unchanged(self):
+        assert GroundRing.Zn(2) == GroundRing.Z2 == GroundRing('Z2')
+        assert GroundRing('Zlambda') == GroundRing.ZLAMBDA
+        assert GroundRing('Z4').modulus == 4
+
+    @pytest.mark.parametrize('call', [
+        lambda k: k.rulings(grading_mod=-2),
+        lambda k: k.ruling_invariant(grading_mod=-1),
+        lambda k: k.dga().augmentations(grading_mod=-2),
+        lambda k: k.dga().one_aug(grading_mod=-2),
+    ])
+    def test_negative_grading_mod_rejected(self, call):
+        with pytest.raises(ValueError, match='non-negative'):
+            call(Leg('mK3_1'))
+
+    def test_repr_does_not_trust_name(self):
+        assert repr(Leg([1, 1, 1], name='mK3_1')) == 'Leg([1, 1, 1])'
+        assert repr(Leg('mK3_1')) == "Leg('mK3_1')"
+        assert repr(Leg(ATLAS['mK5_2'][1], name='mK5_2.1')) == "Leg('mK5_2.1')"
+
+
+class TestPullbackBasepointLetters:
+    """pullback_augmentation must evaluate basepoint letters inside the recorded
+    projection (to 1 over Z/2), not drop the words containing them.  Geometric
+    DGAs never put a basepoint letter there; an abstract DGA can:
+    y, w in degree 0; x, z in degree 1; d(x) = λ·y + w, d(z) = 1 + w.
+    The unique augmentation sends y and w to the unit forced by λ."""
+
+    @staticmethod
+    def _dga(ring):
+        lam = ('lambda', 0, 1)
+        diff = [{}, {}, {(lam, 1): 1, (2,): 1}, {(): 1, (2,): 1}]
+        return DGA.abstract(gradings=[0, 0, 1, 1], differential=diff, ring=ring,
+                            rot=0, num_components=1)
+
+    @pytest.mark.parametrize('ring', [GroundRing.Z2, GroundRing.Zn(3), GroundRing.Zn(5)])
+    def test_pullback_is_an_augmentation(self, ring):
+        d = self._dga(ring)
+        s = d.simplify()
+        assert any(isinstance(l, tuple) for poly in s._simplify_proj.values()
+                   for w in poly for l in w)   # the case under test actually arises
+        expected = [a.data for a in d.augmentations()]
+        assert len(expected) == 1
+        assert [s.pullback_augmentation(a).data for a in s.augmentations()] == expected
+
+    def test_one_aug_with_simplify(self):
+        d = self._dga(GroundRing.Z2)
+        assert d.one_aug(simplify=True).data == [1, 2]
