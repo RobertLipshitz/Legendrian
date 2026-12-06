@@ -2561,6 +2561,132 @@ class TestVisualization:
         assert hasattr(fig, 'savefig')
         plt.close(fig)
 
+    @staticmethod
+    def _front_cases():
+        legs = [Leg(v[0]) for v in list(GRID_ATLAS.values())[::11]]
+        legs += [Leg(v[0]) for v in list(_LGA.values())[::17]]
+        for L in legs:
+            for method in ('plat', 'tangle'):
+                for compact in (True, False):
+                    yield L, method, compact
+
+    def test_front_paths_components_and_arcs(self):
+        """One closed path per component; with by_arc, one open path per arc
+        (cusp to cusp), i.e. one per cusp."""
+        for L, method, compact in self._front_cases():
+            seq = L._front_sequence(method)
+            plat = method == 'plat'
+            paths, _ = Leg._front_paths(seq, compact, plat, by_arc=False)
+            assert len(paths) == L.num_components
+            assert all(closed and cmds[-1] == ('Z',) for _, closed, cmds in paths)
+            arcs, _ = Leg._front_paths(seq, compact, plat, by_arc=True)
+            assert len(arcs) == sum(1 for op, _ in seq if op in '<>')
+            assert not any(closed for _, closed, _ in arcs)
+
+    def test_front_paths_no_repeated_points(self):
+        """Consecutive path points differ, and a closed path never repeats its
+        start point before 'Z' (so it imports as one clean cyclic curve)."""
+        for L, method, compact in self._front_cases():
+            paths, _ = Leg._front_paths(L._front_sequence(method), compact,
+                                        method == 'plat', by_arc=False)
+            for _, _, cmds in paths:
+                ends = [c[-1] for c in cmds if c[0] != 'Z']
+                assert all(p != q for p, q in zip(ends, ends[1:]))
+                assert ends[-1] != ends[0]
+
+    def test_front_paths_cusps_and_crossings(self):
+        """The path stops (zero velocity: a control point repeated at the end
+        point) exactly at the cusp tips, two per plat cusp pair; and the labels
+        cover every generator."""
+        L = Leg('mK6_1.0')
+        seq = L._front_sequence('plat')
+        paths, labels = Leg._front_paths(seq, True, True, by_arc=False)
+        cmds = paths[0][2]
+        arrivals = [c[3] for c in cmds if c[0] == 'C' and c[2] == c[3]]
+        departures = [prev[-1] for prev, c in zip(cmds, cmds[1:])
+                      if c[0] == 'C' and c[1] == prev[-1]]
+        assert len(arrivals) == len(departures) == 2 * L.num_cusps
+        assert sorted(arrivals) == sorted(departures)
+        # labels: every crossing and right cusp, numbered like the DGA generators
+        assert sorted(labels) == list(range(1, len(L.braid) + L.num_cusps + 1))
+
+    def test_compact_plat_is_narrower(self):
+        """mK6_1.0's 17 crossings fit in 7 columns rather than 17."""
+        L = Leg('mK6_1.0')
+
+        def width(compact):
+            paths, _ = Leg._front_paths(L._front_sequence('plat'), compact, True, False)
+            xs = [q[0] for _, _, cmds in paths for c in cmds for q in c[1:]]
+            return max(xs) - min(xs)
+        assert width(True) < 0.5 * width(False)
+
+    def test_compact_plat_keeps_rows(self):
+        """Compact plats keep the plat rows: every point is at a row or between rows."""
+        L = Leg('mK6_1.0')
+        paths, _ = Leg._front_paths(L._front_sequence('plat'), True, True, False)
+        ys = {q[1] for _, _, cmds in paths for c in cmds for q in c[1:]}
+        assert min(ys) == -(2 * L.num_cusps - 1) and max(ys) == 0
+
+    @pytest.mark.parametrize('method', ['plat', 'tangle'])
+    @pytest.mark.parametrize('compact', [True, False])
+    @pytest.mark.parametrize('color', [True, False])
+    def test_draw_and_export_svg_options(self, tmp_path, method, compact, color):
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        import xml.etree.ElementTree as ET
+        L = Leg(([1, 4, 7, 8, 6, 3, 2, 5, 0], [8, 0, 2, 5, 1, 7, 4, 3, 6]))
+        fig = L.draw(method=method, compact=compact, color=color, label_generators=True)
+        assert hasattr(fig, 'savefig')
+        plt.close(fig)
+        f = str(tmp_path / 'k.svg')
+        assert L.export_svg(f, method=method, compact=compact, color=color,
+                            label_generators=True) == f
+        root = ET.parse(f).getroot()
+        ns = '{http://www.w3.org/2000/svg}'
+        n_paths = len(list(root.iter(ns + 'path')))
+        n_cusps = sum(1 for op, _ in L._front_sequence(method) if op in '<>')
+        assert n_paths == (n_cusps if color else L.num_components)
+        n_text = len(list(root.iter(ns + 'text')))
+        assert n_text == (len(L.braid) + L.num_cusps if method == 'plat' else 0)
+
+    def test_export_svg_split_at_cusps(self, tmp_path):
+        """split_at_cusps writes one black open path per arc (one per cusp)."""
+        import xml.etree.ElementTree as ET
+        L = Leg('mK6_1.0')
+        f = str(tmp_path / 'k.svg')
+        L.export_svg(f, split_at_cusps=True)
+        paths = list(ET.parse(f).getroot().iter('{http://www.w3.org/2000/svg}path'))
+        assert len(paths) == 2 * L.num_cusps
+        assert all(p.get('stroke') == 'black' and not p.get('d').endswith('Z')
+                   for p in paths)
+
+    def test_stretched_tangle_shifts_clear_of_cusps(self):
+        """compact=False: strands changing rows in a cusp's column do so
+        before a left cusp's tip (after a right cusp's), not across the cusp."""
+        L = Leg(([1, 4, 7, 8, 6, 3, 2, 5, 0], [8, 0, 2, 5, 1, 7, 4, 3, 6]))
+        paths, _ = Leg._front_paths(L._front_sequence('tangle'), False, False, True)
+        tips = []
+        for _, _, cmds in paths:
+            for c in cmds:
+                if c[0] == 'C' and c[2] == c[3]:
+                    tips.append(c[3])
+        # no curve that changes rows passes within the cusp's horizontal reach at tip height
+        for _, _, cmds in paths:
+            prev = None
+            for c in cmds:
+                end = c[-1] if c[0] != 'Z' else None
+                if c[0] == 'C' and prev is not None and abs(prev[1] - end[1]) >= 2:
+                    lo_x, hi_x = sorted((prev[0], end[0]))
+                    for tx, ty in tips:
+                        assert not (lo_x < tx < hi_x and
+                                    min(prev[1], end[1]) < ty < max(prev[1], end[1]))
+                prev = end
+
+    def test_bad_method_raises(self):
+        with pytest.raises(ValueError):
+            Leg([2, 2, 2]).export_svg('unused.svg', method='spline')
+
 
 # ---------------------------------------------------------------------------
 # Section 12: Grid diagram input
@@ -5011,3 +5137,22 @@ class TestPullbackBasepointLetters:
     def test_one_aug_with_simplify(self):
         d = self._dga(GroundRing.Z2)
         assert d.one_aug(simplify=True).support == [1, 2]
+
+
+class TestLinkTbOrientation:
+    """A Maslov potential orients a link (strands of equal potential parity point
+    the same way) and tb uses that orientation: the 2-copy is parallel, the
+    shifted 2-copy antiparallel, so tb = 2 tb(K) ± 2 lk = 4 tb(K) or 0."""
+
+    @pytest.mark.parametrize('name', ['mK3_1', 'K4_1', 'mK5_2.0', 'mK6_2.0'])
+    def test_two_copy_tb(self, name):
+        k = Leg(name)
+        assert two_copy(k).tb == 4 * k.tb
+        assert two_copy_shifted(k).tb == 0
+
+    def test_odd_seed_shift_reverses_component(self):
+        """L2a1: an odd shift of one seed changes tb by -4 lk = -4."""
+        from auxiliary_data.link_grid_atlas import LINK_GRID_ATLAS
+        g = LINK_GRID_ATLAS['L2a1'][0]
+        assert Leg(g, maslov=[0, 0]).tb - Leg(g, maslov=[1, 0]).tb == 4
+        assert Leg(g, maslov=[0, 0]).tb == Leg(g, maslov=[2, 0]).tb

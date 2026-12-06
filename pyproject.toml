@@ -12,8 +12,6 @@ dependencies = []
 [project.optional-dependencies]
 draw = [
     "matplotlib",
-    "numpy",
-    "scipy",
 ]
 dev = [
     "pytest",

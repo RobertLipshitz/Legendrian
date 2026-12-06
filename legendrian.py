@@ -82,9 +82,8 @@ Atlas name — a string key into the built-in ATLAS dictionary.
     Leg('mK5_2.0')    first of two reps of mirror 5_2 (0-indexed)
 
 Dependencies:
-    None for computation (standard library only).  Leg.draw() needs
-    matplotlib and numpy, and uses scipy for smooth spline curves if present
-    (falling back to polylines).  `pip install "legendrian[draw]"` installs all three.
+    None for computation or export_svg (standard library only).  Leg.draw()
+    needs matplotlib; `pip install "legendrian[draw]"` installs it.
 
 License
 -------
@@ -1332,7 +1331,9 @@ class Leg:
     num_components     int
     strand_potentials  List[int]   Maslov potential, one value per braid strand
     grading            List[int]
-    tb                 int   (Thurston-Bennequin number)
+    tb                 int   (Thurston-Bennequin number; for a link, of the
+                       orientation given by the Maslov potential: strands whose
+                       potentials have the same parity point the same way)
     rot                int for knots; Tuple[int,...] for links (one per component)
     ruling_invariant(grading_mod=0)  Dict[int, int]  (ruling polynomial in z;
                        works for links when maslov is specified)
@@ -1352,8 +1353,9 @@ class Leg:
 
     Visualization
     -------------
-    draw(label_generators, method, color)  returns matplotlib Figure
-    export_svg(filename)                   writes SVG, returns filename
+    draw(label_generators, method, color, compact)    returns matplotlib Figure
+    export_svg(filename, label_generators, method, color, compact, ...)
+                                                      writes SVG, returns filename
     """
 
     def __init__(
@@ -1621,8 +1623,14 @@ class Leg:
         seq = list(tangle)
         num_cusps = sum(1 for op, _ in seq if op == '<')
         max_iters = max(10000, len(seq) ** 2 * 50)
+        # Each pass applies the leftmost applicable rule. A rule rewrites only
+        # positions >= i, so the pairs ending before i are unchanged and still
+        # rule-free: the next pass can resume at i - 1 instead of 0 and finds
+        # the same rule a full rescan would.
+        start = 0
         for _ in range(max_iters):
-            for i in range(len(seq) - 1):
+            for i in range(start, len(seq) - 1):
+                start = max(i - 1, 0)
                 op_a, h_a = seq[i]
                 op_b, h_b = seq[i + 1]
 
@@ -2121,79 +2129,431 @@ class Leg:
 
     # --- Visualization ---
 
-    def _trace_braid(self) -> List[List[float]]:
-        """Strand paths for plotting: each strand is a list of y-values."""
-        def next_level(i, bi):
-            if i == bi:
-                return i + 1
-            elif i == bi + 1:
-                return i - 1
-            return i
+    def _front_sequence(self, method: str) -> List[Tuple[str, int]]:
+        """The tangle sequence drawn by draw/export_svg for method 'plat' or 'tangle'."""
+        if method == 'tangle':
+            if not hasattr(self, 'tangle'):
+                raise AttributeError(
+                    'This Leg has no stored tangle; '
+                    "initialize from a tangle sequence or grid to use method='tangle'"
+                )
+            return list(self.tangle)
+        if method != 'plat':
+            raise ValueError(f"method must be 'plat', 'tangle' or 'grid', got {method!r}")
+        p = self.num_cusps
+        return ([('<', 2 * j) for j in range(p)]
+                + [('X', g - 1) for g in self.braid]
+                + [('>', 2 * j) for j in reversed(range(p))])
 
-        b = self.braid
-        strand_num = 2 * self.num_cusps
-        strands = []
-        for i in range(1, strand_num + 1):
-            start = -i - 0.5 if i % 2 == 1 else -i + 0.5
-            strands.append([start, -i])
-        for bi in b:
-            strands = [s + [-next_level(-int(s[-1]), bi)] for s in strands]
-        result = []
-        for s in strands:
-            last = int(s[-1])
-            result.append(s + [last - 0.5 if abs(last) % 2 == 1 else last + 0.5])
-        return result
-
-    def _trace_tangle(self) -> List[List[Tuple[float, float, bool]]]:
+    @staticmethod
+    def _front_paths(seq, compact: bool, plat: bool, by_arc: bool):
         """
-        (x, y, cusp_tip) waypoints for each strand arc.
-        cusp_tip=True marks a left/right cusp extremum, where the tangent is
-        vertical; cusp_tip=False marks a regular waypoint with a horizontal tangent.
+        Geometry of the front diagram of a tangle sequence of (op, h) events
+        ('<' left cusp, 'X' crossing, '>' right cusp; see Leg.tangle).
+
+        Returns (paths, labels):
+          paths   list of (index, closed, commands): one closed path per
+                  component, or with by_arc=True one open path per arc (from
+                  a cusp to the next), numbered by index for coloring. Commands
+                  are ('M', p), ('L', p), ('C', c1, c2, p) (cubic Bezier) and
+                  ('Z',), with y pointing up. Closed paths repeat no point.
+          labels  for plat=True, {generator: (x, y)}: each crossing at its
+                  centre, each right cusp just right of its tip; else {}.
+
+        Layout. compact=False puts one event per column (a plat's left cusps
+        all in the first column, its right cusps all in the last) and each
+        strand at the height of its position in the sequence, matching the
+        sequence's own numbering. compact=True moves each event as far left
+        as the tangle's far-commutation relations allow (swapping it past
+        neighbours whose rows it doesn't touch), into the column after the
+        first event it can't pass, then each left cusp as far right as
+        possible: planar isotopy only, never a Reidemeister or braid-relation
+        move. A plat keeps its rows. For other tangles a crossing's top output keeps
+        its top input's height and likewise at the bottom ("tracks"), so
+        strands change height only at crossings and cusps; tracks are packed
+        as low as possible, then moved toward making the two strands at each
+        crossing and cusp adjacent.
+
+        Cusps are semicubical at the tip: x = (w/2)t^2, y = (h/2)t^3 out to
+        the midpoint of each branch, then a cubic easing to horizontal.
         """
-        segments: List[List[Tuple[float, float, bool]]] = []
-        active: List[int] = []   # active[height] = segment index
-        x = 0.0
-        W = 2.0
+        # ---- events and strand segments (a segment runs between two events) ----
+        creator: List[int] = []
+        consumer: List[int] = []
+        first_pos: List[int] = []        # position in the sequence when created
+        ev_in: List[Tuple[int, ...]] = []
+        ev_out: List[Tuple[int, ...]] = []
+        ops = [op for op, _ in seq]
+        alive: List[int] = []
 
-        for op, h in self.tangle:
-            x_L, x_R = x, x + W
+        def new_seg(idx: int, pos: int) -> int:
+            creator.append(idx)
+            consumer.append(-1)
+            first_pos.append(pos)
+            return len(creator) - 1
 
-            if op == '<':
-                for i, seg_idx in enumerate(active):
-                    if segments[seg_idx][-1][0] < x_L:
-                        segments[seg_idx].append((x_L, -float(i), False))
-                    y_new = float(i + 2) if i >= h else float(i)
-                    segments[seg_idx].append((x_R, -y_new, False))
-                cusp_x = x_L + W * 0.5
-                seg_top = len(segments)
-                segments.append([(cusp_x, -(h + 0.5), True), (x_R, -float(h), False)])
-                seg_bot = len(segments)
-                segments.append([(cusp_x, -(h + 0.5), True), (x_R, -float(h + 1), False)])
-                active = active[:h] + [seg_top, seg_bot] + active[h:]
+        for idx, (op, h) in enumerate(seq):
+            inp = tuple(alive[h:h + 2]) if op != '<' else ()
+            for s in inp:
+                consumer[s] = idx
+            out = (new_seg(idx, h), new_seg(idx, h + 1)) if op != '>' else ()
+            alive[h:h + len(inp)] = list(out)
+            ev_in.append(inp)
+            ev_out.append(out)
+        n_ev, n_seg = len(seq), len(creator)
 
-            elif op == '>':
-                cusp_x = x_R - W * 0.5
-                for i, seg_idx in enumerate(active):
-                    if segments[seg_idx][-1][0] < x_L:
-                        segments[seg_idx].append((x_L, -float(i), False))
-                    if i in (h, h + 1):
-                        segments[seg_idx].append((cusp_x, -(h + 0.5), True))
+        # ---- columns, and the sequence in column order ----
+        # cur is the sequence reordered by swapping adjacent commuting events,
+        # as (event, op, h) with h adjusted; col[e] is e's column.
+        delta = {'<': 2, 'X': 0, '>': -2}
+
+        def footprint(op, h, before):
+            # rows the event occupies, in the slice after it (before=False) or
+            # before it (before=True); a cusp's gap g counts as row g - 1/2
+            if op == 'X' or (op == '<') != before:
+                return h, h + 1
+            return h - 0.5, h - 0.5
+
+        def swapped(first, second):
+            """The pair in the other order, or None if they don't commute
+            (their rows touch or interleave)."""
+            (d, op_d, h_d), (e, op_e, h_e) = first, second
+            lo_d, hi_d = footprint(op_d, h_d, False)
+            lo_e, hi_e = footprint(op_e, h_e, True)
+            if hi_e < lo_d:            # second lies above first
+                return (e, op_e, h_e), (d, op_d, h_d + delta[op_e])
+            if lo_e > hi_d:            # second lies below first
+                return (e, op_e, h_e - delta[op_d]), (d, op_d, h_d)
+            if op_d == '>' and op_e == '<' and h_d == h_e:
+                # a right cusp, then a left cusp in the gap it leaves: they
+                # don't overlap (the left cusp's strands run right, the right
+                # cusp's left), so put the left cusp above
+                return (e, op_e, h_e), (d, op_d, h_d + 2)
+            return None
+
+        def swapped_back(first, second):
+            # undo an earlier move: these two were already found to commute
+            pair = swapped(first, second)
+            assert pair is not None, 'drawing layout: commuting pair no longer commutes'
+            return pair
+
+        cur = [(e, ops[e], seq[e][1]) for e in range(n_ev)]
+        if not compact:
+            if plat:
+                p = ops.count('<')
+                col = [0] * p + list(range(1, n_ev - 2 * p + 1)) + [n_ev - 2 * p + 1] * p
+            else:
+                col = list(range(n_ev))
+        else:
+            # Each event, in turn, moves left past the events it commutes with,
+            # into the column after the first one it doesn't. Then each left
+            # cusp, from the right, moves right into the column before the
+            # first event it doesn't commute with. Within a column all events
+            # commute, so they can be drawn side by side.
+            col = [0] * n_ev
+            placed: list = []
+            for item in cur:
+                placed.append(item)
+                p = len(placed) - 1
+                while p > 0:
+                    pair = swapped(placed[p - 1], placed[p])
+                    if pair is None:
+                        break
+                    placed[p - 1], placed[p] = pair
+                    p -= 1
+                c = col[placed[p - 1][0]] + 1 if p > 0 else 0
+                while p + 1 < len(placed) and col[placed[p + 1][0]] < c:
+                    placed[p], placed[p + 1] = swapped_back(placed[p], placed[p + 1])
+                    p += 1
+                col[item[0]] = c
+            for e in sorted((e for e in range(n_ev) if ops[e] == '<'),
+                            key=lambda e: -col[e]):
+                p = next(q for q, it in enumerate(placed) if it[0] == e)
+                start = p
+                while p + 1 < len(placed):
+                    pair = swapped(placed[p], placed[p + 1])
+                    if pair is None:
+                        break
+                    placed[p], placed[p + 1] = pair
+                    p += 1
+                c = col[placed[p + 1][0]] - 1
+                while p > start and col[placed[p - 1][0]] > c:
+                    placed[p - 1], placed[p] = swapped_back(placed[p - 1], placed[p])
+                    p -= 1
+                col[e] = max(c, col[e])
+            cur = placed
+        n_col = max(col) + 1
+
+        # ---- the strands present at each column boundary, top to bottom ----
+        slices: List[List[int]] = [[] for _ in range(n_col + 1)]
+        alive = []
+        k = 0
+        for e, op, h in cur:
+            while k < col[e]:
+                k += 1
+                slices[k] = list(alive)
+            if op != '<':
+                assert tuple(alive[h:h + 2]) == ev_in[e], 'drawing layout: inconsistent order'
+            alive[h:h + (0 if op == '<' else 2)] = list(ev_out[e])
+        while k < n_col:
+            k += 1
+            slices[k] = list(alive)
+
+        # ---- heights: yb[k][s] = height of segment s at boundary k ----
+        yb: List[Dict[int, float]] = [{} for _ in range(n_col + 1)]
+        if not compact:
+            for k in range(n_col + 1):
+                for i, s in enumerate(slices[k]):
+                    yb[k][s] = -float(i)
+        elif plat:
+            for k in range(n_col + 1):
+                for s in slices[k]:
+                    yb[k][s] = -float(first_pos[s])
+        else:
+            track = list(range(n_seg))
+            for e in range(n_ev):
+                if ops[e] == 'X':
+                    track[ev_out[e][0]] = track[ev_in[e][0]]
+                    track[ev_out[e][1]] = track[ev_in[e][1]]
+            tracks = sorted(set(track))
+            below: Dict[int, set] = {T: set() for T in tracks}
+            above: Dict[int, set] = {T: set() for T in tracks}
+            for sl in slices:
+                for s, t in zip(sl, sl[1:]):
+                    below[track[s]].add(track[t])
+                    above[track[t]].add(track[s])
+
+            def longest(nbrs_in, nbrs_out, init, step):
+                # longest path through the (acyclic) above/below relation
+                val = {T: init for T in tracks}
+                indeg = {T: len(nbrs_in[T]) for T in tracks}
+                stack = [T for T in tracks if indeg[T] == 0]
+                while stack:
+                    t = stack.pop()
+                    for a in nbrs_out[t]:
+                        val[a] = step(val[a], val[t])
+                        indeg[a] -= 1
+                        if indeg[a] == 0:
+                            stack.append(a)
+                return val
+            lo = longest(below, above, 0, lambda v, t: max(v, t + 1))
+            top = max(lo.values(), default=0)
+            hi = longest(above, below, top, lambda v, a: min(v, a - 1))
+            ties: Dict[int, List[Tuple[int, int]]] = {T: [] for T in tracks}
+            for e in range(n_ev):
+                a, b = (track[s] for s in (ev_out[e] if ops[e] == '<' else ev_in[e]))
+                ties[a].append((b, 1))      # want y_a = y_b + 1
+                ties[b].append((a, -1))
+            y = dict(lo)
+            for _ in range(200):
+                changed = False
+                for T in tracks:
+                    targets = sorted(y[o] + d for o, d in ties[T])
+                    m = len(targets)
+                    pref = (targets[m // 2] if m % 2
+                            else (targets[m // 2 - 1] + targets[m // 2]) / 2)
+                    low = max([lo[T]] + [y[t] + 1 for t in below[T]])
+                    high = min([hi[T]] + [y[a] - 1 for a in above[T]])
+                    new_y = min(max(round(pref), low), high)
+                    if new_y != y[T]:
+                        y[T], changed = new_y, True
+                if not changed:
+                    break
+            for k in range(n_col + 1):
+                for s in slices[k]:
+                    yb[k][s] = float(y[track[s]])
+
+        # ---- column widths ----
+        def cusp_w(gap: float) -> float:
+            return 0.5 + 0.25 * gap
+
+        run = 0.2       # straight run between a cusp branch and the column edge
+
+        def slope_w(dy: float) -> float:
+            return max(1.0, 0.6 * dy)
+
+        width = [0.6] * n_col
+        for e in range(n_ev):
+            k = col[e]
+            if ops[e] == 'X':
+                (u, v), (u2, v2) = ev_in[e], ev_out[e]
+                dy = max(abs(yb[k][u] - yb[k + 1][v2]), abs(yb[k][v] - yb[k + 1][u2]))
+                width[k] = max(width[k], slope_w(dy))
+            elif ops[e] == '<':
+                t, s = ev_out[e]
+                width[k] = max(width[k], cusp_w(yb[k + 1][t] - yb[k + 1][s]) + run)
+            else:
+                u, v = ev_in[e]
+                width[k] = max(width[k], cusp_w(yb[k][u] - yb[k][v]) + run)
+        # Strands changing rows in passing (compact=False only) do so in a
+        # band of the column of width shift_w[k]: before a left cusp opens, or
+        # after a right cusp closes, so they stay clear of the cusp.
+        shift_w = [0.0] * n_col
+        cusp_side: Dict[int, str] = {}
+        for e in range(n_ev):
+            if ops[e] != 'X':
+                cusp_side[col[e]] = ops[e]
+        for k in range(n_col):
+            dy = max((abs(yb[k][s] - yb[k + 1][s]) for s in slices[k] if s in yb[k + 1]),
+                     default=0.0)
+            if dy:
+                shift_w[k] = slope_w(dy)
+                width[k] = (width[k] + shift_w[k] + 0.2 if k in cusp_side
+                            else max(width[k], shift_w[k]))
+        xb = [0.0]
+        for w in width:
+            xb.append(xb[-1] + w)
+
+        def shift_band(k):
+            if not shift_w[k] or k not in cusp_side:
+                return xb[k], xb[k + 1]
+            if cusp_side[k] == '<':
+                return xb[k], xb[k] + shift_w[k]
+            return xb[k + 1] - shift_w[k], xb[k + 1]
+
+        # ---- pieces: ('L', p0, p1) or ('C', p0, c1, c2, p1), oriented left to right ----
+        def s_curve(p0, p1):
+            if p0[1] == p1[1]:
+                return [('L', p0, p1)]
+            mx = (p0[0] + p1[0]) / 2
+            return [('C', p0, (mx, p0[1]), (mx, p1[1]), p1)]
+
+        def cusp_branch(tip, end):
+            # from the tip to (end x - run, end y), then straight to end
+            (x0, y0), (x1, y1) = tip, end
+            w, h = x1 - run - x0, y1 - y0
+            mid = (x0 + w / 2, y0 + h / 2)
+            flat = (x1 - run, y1)
+            return [('C', tip, tip, (x0 + w / 6, y0), mid),
+                    ('C', mid, (mid[0] + w / 9, mid[1] + h / 6), (x0 + 5 * w / 6, y1), flat),
+                    ('L', flat, end)]
+
+        def reverse(pieces):
+            return [(pc[0],) + tuple(reversed(pc[1:])) for pc in reversed(pieces)]
+
+        def mirror(pieces, xc):     # reflect in x = xc, still oriented left to right
+            return reverse([(pc[0],) + tuple((2 * xc - q[0], q[1]) for q in pc[1:])
+                            for pc in pieces])
+
+        body = []                   # segment s: from its creator's column to its consumer's
+        for s in range(n_seg):
+            pieces = []
+            for k in range(col[creator[s]] + 1, col[consumer[s]]):
+                y0, y1 = yb[k][s], yb[k + 1][s]
+                x0, x1 = shift_band(k) if y0 != y1 else (xb[k], xb[k + 1])
+                if x0 > xb[k]:
+                    pieces.append(('L', (xb[k], y0), (x0, y0)))
+                pieces += s_curve((x0, y0), (x1, y1))
+                if x1 < xb[k + 1]:
+                    pieces.append(('L', (x1, y1), (xb[k + 1], y1)))
+            body.append(pieces)
+        through: List[Dict[int, list]] = []     # event e: the pieces each segment takes
+        for e in range(n_ev):
+            k = col[e]
+            L, R = xb[k], xb[k + 1]
+            if ops[e] == 'X':
+                (u, v), (u2, v2) = ev_in[e], ev_out[e]
+                through.append({u: s_curve((L, yb[k][u]), (R, yb[k + 1][v2])),
+                                v: s_curve((L, yb[k][v]), (R, yb[k + 1][u2]))})
+            elif ops[e] == '<':
+                t, s = ev_out[e]
+                yt, ys = yb[k + 1][t], yb[k + 1][s]
+                tip = (R - cusp_w(yt - ys) - run, (yt + ys) / 2)
+                through.append({t: cusp_branch(tip, (R, yt)), s: cusp_branch(tip, (R, ys))})
+            else:
+                u, v = ev_in[e]
+                yu, yv = yb[k][u], yb[k][v]
+                w = cusp_w(yu - yv) + run
+                tip = (L, (yu + yv) / 2)
+                through.append({u: mirror(cusp_branch(tip, (L + w, yu)), L + w / 2),
+                                v: mirror(cusp_branch(tip, (L + w, yv)), L + w / 2)})
+
+        # ---- trace each component from a left cusp; arcs run cusp to cusp ----
+        def other(pair, s):
+            return pair[1] if s == pair[0] else pair[0]
+
+        used = [False] * n_seg
+        comps: List[List[Tuple[int, tuple]]] = []
+        arc = 0
+        for e0 in range(n_ev):
+            if ops[e0] != '<' or used[ev_out[e0][0]]:
+                continue
+            s = ev_out[e0][0]
+            comp = [(arc, pc) for pc in through[e0][s]]
+            rightward = True
+            while True:
+                used[s] = True
+                if rightward:
+                    e = consumer[s]
+                    comp += [(arc, pc) for pc in body[s] + through[e][s]]
+                    if ops[e] == 'X':
+                        s = ev_out[e][1] if s == ev_in[e][0] else ev_out[e][0]
                     else:
-                        y_new = float(i - 2) if i > h + 1 else float(i)
-                        segments[seg_idx].append((x_R, -y_new, False))
-                active = active[:h] + active[h + 2:]
+                        arc += 1
+                        s, rightward = other(ev_in[e], s), False
+                        comp += [(arc, pc) for pc in reverse(through[e][s])]
+                else:
+                    e = creator[s]
+                    comp += [(arc, pc) for pc in reverse(body[s])]
+                    if ops[e] == 'X':
+                        s = ev_in[e][1] if s == ev_out[e][0] else ev_in[e][0]
+                        comp += [(arc, pc) for pc in reverse(through[e][s])]
+                    else:
+                        comp += [(arc, pc) for pc in reverse(through[e][s])]
+                        arc += 1
+                        if e == e0:
+                            break
+                        s, rightward = other(ev_out[e], s), True
+                        comp += [(arc, pc) for pc in through[e][s]]
+            comps.append(comp)
 
-            elif op == 'X':
-                for i, seg_idx in enumerate(active):
-                    if segments[seg_idx][-1][0] < x_L:
-                        segments[seg_idx].append((x_L, -float(i), False))
-                active[h], active[h + 1] = active[h + 1], active[h]
-                for i, seg_idx in enumerate(active):
-                    segments[seg_idx].append((x_R, -float(i), False))
+        # ---- commands ----
+        def commands(pieces, closed):
+            merged: list = []       # join consecutive horizontal lines
+            for pc in pieces:
+                if (pc[0] == 'L' and merged and merged[-1][0] == 'L'
+                        and merged[-1][1][1] == pc[2][1]):
+                    merged[-1] = ('L', merged[-1][1], pc[2])
+                else:
+                    merged.append(pc)
+            if closed:
+                lines = [i for i, pc in enumerate(merged) if pc[0] == 'L']
+                if lines:           # drop the last line: 'Z' draws it
+                    i = lines[-1] + 1
+                    merged = merged[i:] + merged[:i - 1]
+            cmds: list = [('M', merged[0][1])]
+            for pc in merged:
+                cmds.append(('L', pc[2]) if pc[0] == 'L' else ('C',) + pc[2:])
+            if closed:
+                cmds.append(('Z',))
+            return cmds
 
-            x = x_R
+        paths = []
+        for i, comp in enumerate(comps):
+            if not by_arc:
+                paths.append((i, True, commands([pc for _, pc in comp], True)))
+                continue
+            runs: Dict[int, list] = {}
+            for a, pc in comp:
+                runs.setdefault(a, []).append(pc)
+            for a, pieces in runs.items():
+                paths.append((a, False, commands(pieces, False)))
 
-        return segments
+        labels: Dict[int, Tuple[float, float]] = {}
+        if plat:
+            n_x = 0
+            for e in range(n_ev):
+                if ops[e] == 'X':
+                    n_x += 1
+                    k, (u, v) = col[e], ev_in[e]
+                    labels[n_x] = ((xb[k] + xb[k + 1]) / 2, (yb[k][u] + yb[k][v]) / 2)
+            rcs = sorted((e for e in range(n_ev) if ops[e] == '>'),
+                         key=lambda e: -yb[col[e]][ev_in[e][0]])
+            for j, e in enumerate(rcs):
+                k, (u, v) = col[e], ev_in[e]
+                labels[n_x + j + 1] = (xb[k] + cusp_w(yb[k][u] - yb[k][v]) + run + 0.2,
+                                       (yb[k][u] + yb[k][v]) / 2)
+        return paths, labels
 
     @staticmethod
     def _trace_grid_components(X_perm, O_perm):
@@ -2219,10 +2579,11 @@ class Leg:
             components.append((segs_h, segs_v))
         return components
 
-    def draw(self, label_generators: bool = False,
-             method: str = 'plat', color: bool = False):
+    def draw(self, label_generators: bool = False, method: str = 'plat',
+             color: bool = False, compact: bool = True):
         """
         Plot the front projection of this Leg. Returns a matplotlib Figure.
+        Needs matplotlib (`pip install "legendrian[draw]"`).
 
         Parameters
         ----------
@@ -2235,16 +2596,24 @@ class Leg:
             'grid'   — XO grid diagram. Requires self.grid
                        (initialize from a grid diagram).
         color : bool
-            If True, each strand/component is drawn in a distinct color.
-            If False (default), everything is drawn in black.
+            If True, each arc (from one cusp to the next; for 'grid', each
+            component) is drawn in its own color. If False (default),
+            everything is drawn in black.
+        compact : bool
+            'plat' and 'tangle' only. If True (default), independent crossings
+            share a column and cusps sit as close to the middle as planar
+            isotopy allows; for 'tangle', strands also keep their heights
+            except at crossings and cusps. If False, one event per column, and
+            each strand drawn at the height of its position in the braid or
+            tangle sequence, which makes the drawing easy to match against
+            that data.
         """
         try:
             import matplotlib.pyplot as plt
-            import numpy as np
         except ImportError as e:
             raise ImportError(
-                f"Leg.draw() requires matplotlib and numpy ({e}); "
-                'install them with `pip install "legendrian[draw]"`.') from e
+                f'Leg.draw() requires matplotlib ({e}); '
+                'install it with `pip install "legendrian[draw]"`.') from e
 
         _cmap = plt.get_cmap('tab10')
         _tab_colors = [_cmap(i) for i in range(10)]
@@ -2292,156 +2661,107 @@ class Leg:
             plt.tight_layout()
             return fig
 
-        # ── Tangle diagram ────────────────────────────────────────────────────
-        if method == 'tangle':
-            if not hasattr(self, 'tangle'):
-                raise AttributeError(
-                    'This Leg has no stored tangle; '
-                    "initialize from a tangle sequence or grid to use method='tangle'"
-                )
-            segments = self._trace_tangle()
-            all_x = [pt[0] for seg in segments for pt in seg]
-            fig, ax = plt.subplots(figsize=(max(4, max(all_x) * 0.5), 3))
-            t = np.linspace(0, 1, 50)
-            for k, seg in enumerate(segments):
-                px, py = [], []
-                for j in range(len(seg) - 1):
-                    x0, y0, tip0 = seg[j]
-                    x3, y3, tip3 = seg[j + 1]
-                    dx = x3 - x0
-                    # horizontal tangent at regular waypoints; zero velocity at cusp tips
-                    c1 = (x0, y0) if tip0 else (x0 + dx / 3, y0)
-                    c2 = (x3, y3) if tip3 else (x3 - dx / 3, y3)
-                    bx = ((1-t)**3 * x0 + 3*(1-t)**2*t * c1[0]
-                          + 3*(1-t)*t**2 * c2[0] + t**3 * x3)
-                    by = ((1-t)**3 * y0 + 3*(1-t)**2*t * c1[1]
-                          + 3*(1-t)*t**2 * c2[1] + t**3 * y3)
-                    if px:
-                        px.extend(bx[1:].tolist())
-                        py.extend(by[1:].tolist())
-                    else:
-                        px.extend(bx.tolist())
-                        py.extend(by.tolist())
-                ax.plot(px, py, color=_strand_color(k), linewidth=2,
-                        solid_capstyle='round', solid_joinstyle='round')
-            ax.yaxis.set_visible(False)
-            ax.xaxis.set_visible(False)
-            ax.set_title(f'Legendrian Knot  {self.name}')
-            plt.tight_layout()
-            return fig
-
-        # ── Plat diagram (default) ────────────────────────────────────────────
-        b = self.braid
-        strands = self._trace_braid()
-        extra_w = 0.8 if label_generators else 0.0
-        fig, ax = plt.subplots(figsize=(max(4, len(b) * 0.8) + extra_w, 3))
-        try:
-            from scipy.interpolate import make_interp_spline  # type: ignore[import-untyped]
-        except ImportError:
-            make_interp_spline = None  # optional: fall back to polylines
-        for k, strand in enumerate(strands):
-            xs = np.array(range(1, len(strand) + 1), dtype=float)
-            ys = np.array(strand, dtype=float)
-            if make_interp_spline is not None:
-                t_fine = np.linspace(xs[0], xs[-1], 300)
-                spl = make_interp_spline(xs, ys, k=min(2, len(xs) - 1))
-                ax.plot(t_fine, spl(t_fine), color=_strand_color(k), linewidth=2)
-            else:
-                ax.plot(xs, ys, color=_strand_color(k), linewidth=2)
-        if label_generators:
+        # ── Plat or tangle front ──────────────────────────────────────────────
+        from matplotlib.path import Path
+        from matplotlib.patches import PathPatch
+        plat = method == 'plat'
+        paths, labels = Leg._front_paths(self._front_sequence(method), compact,
+                                         plat, by_arc=color)
+        code = {'M': Path.MOVETO, 'L': Path.LINETO, 'C': Path.CURVE4, 'Z': Path.CLOSEPOLY}
+        xs, ys = [], []
+        patches = []
+        for k, _closed, cmds in paths:
+            verts, codes = [], []
+            for c in cmds:
+                pts = list(c[1:]) if c[0] != 'Z' else [verts[0]]
+                verts += pts
+                codes += [code[c[0]]] * len(pts)
+            xs += [v[0] for v in verts]
+            ys += [v[1] for v in verts]
+            patches.append(PathPatch(Path(verts, codes), fill=False, lw=2,
+                                     edgecolor=_strand_color(k),
+                                     capstyle='round', joinstyle='round'))
+        x0, x1 = min(xs) - 0.3, max(xs) + (0.8 if label_generators else 0.3)
+        y0, y1 = min(ys) - 0.4, max(ys) + 0.4
+        fig, ax = plt.subplots(figsize=(max(4.0, 0.5 * (x1 - x0)), 0.5 * (y1 - y0) + 0.6))
+        for patch in patches:
+            ax.add_patch(patch)
+        if label_generators and plat:
             _bbox = dict(boxstyle='round,pad=0.15', facecolor='white',
                          edgecolor='gray', alpha=0.85)
-            for i in range(1, len(b) + 1):
-                ax.text(i + 1.5, -(b[i - 1] + 0.5), str(i),
-                        ha='center', va='center', fontsize=7, zorder=5, bbox=_bbox)
-            for k in range(1, self.num_cusps + 1):
-                ax.text(len(b) + 2.8, -(2 * k - 0.5), str(len(b) + k),
-                        ha='left', va='center', fontsize=7, zorder=5, bbox=_bbox)
-        ax.set_xticks(range(1, len(b) + 3))
-        ax.set_xticklabels([str(i) for i in range(len(b) + 2)])
-        ax.yaxis.set_visible(False)
-        ax.set_title(f"Legendrian Knot  braid = {b}")
-        ax.grid(axis='x', linestyle='--', alpha=0.4)
+            for i, (x, y) in labels.items():
+                ax.text(x, y, str(i), ha='center', va='center', fontsize=7,
+                        zorder=5, bbox=_bbox)
+        ax.set_xlim(x0, x1)
+        ax.set_ylim(y0, y1)
+        ax.set_aspect('equal')
+        ax.axis('off')
+        if plat:
+            ax.set_title(f'Legendrian Knot  braid = {self.braid}', fontsize=9)
+        else:
+            ax.set_title(f'Legendrian Knot  {self.name}', fontsize=9)
         plt.tight_layout()
         return fig
 
-    def export_svg(
-        self,
-        filename: str,
-        xstep: float = 80.0,
-        ystep: float = 40.0,
-        margin: float = 40.0,
-        stroke_width: float = 2.0,
-    ) -> str:
+    def export_svg(self, filename: str, label_generators: bool = False,
+                   method: str = 'plat', color: bool = False, compact: bool = True,
+                   split_at_cusps: bool = False, scale: float = 40.0,
+                   margin: float = 20.0, stroke_width: float = 2.0) -> str:
         """
-        Export the front projection as an SVG file. Returns the filename written.
+        Write the front diagram as an SVG file; returns filename. Needs no
+        third-party packages.
 
-        Each strand becomes a cubic Bezier spline with Catmull-Rom tangents for
-        interior segments and a strictly horizontal tangent at each cusp tip,
-        producing the classic C-shaped cusp geometry.
+        label_generators, method, color and compact are as for draw (method
+        'plat' or 'tangle'). scale is the size in pixels of one row of the
+        diagram, margin the blank border in pixels.
+
+        Each component is a single closed path of cubic Bezier curves and
+        lines, with no repeated points, so the file imports cleanly into
+        vector and 3D programs: in Blender, for example, each component
+        becomes one cyclic curve, which a bevel depth turns into a tube.
+        With split_at_cusps=True (implied by color=True), each arc from one
+        cusp to the next is a separate open path instead, which avoids the
+        singular tangent at a cusp tip inside a curve.
         """
-        strands = self._trace_braid()
-        all_y = [y for s in strands for y in s]
-        y_top = max(all_y)
-        y_bot = min(all_y)
+        plat = method == 'plat'
+        paths, labels = Leg._front_paths(self._front_sequence(method), compact,
+                                         plat, by_arc=color or split_at_cusps)
+        pts = [q for _, _, cmds in paths for c in cmds for q in c[1:]]
+        x_min = min(q[0] for q in pts)
+        x_max = max(q[0] for q in pts) + (0.8 if label_generators and plat else 0.0)
+        y_min = min(q[1] for q in pts)
+        y_max = max(q[1] for q in pts)
 
-        def px(x_idx: float) -> float:
-            return margin + (x_idx - 1) * xstep
+        def fmt(q):
+            return (f'{margin + (q[0] - x_min) * scale:.2f},'
+                    f'{margin + (y_max - q[1]) * scale:.2f}')
 
-        def py(y_val: float) -> float:
-            return margin + (y_top - y_val) * ystep
-
-        n_pts = len(strands[0])
-        svg_w = 2 * margin + (n_pts - 1) * xstep
-        svg_h = 2 * margin + (y_top - y_bot) * ystep
-
+        svg_w = 2 * margin + (x_max - x_min) * scale
+        svg_h = 2 * margin + (y_max - y_min) * scale
         palette = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
                    '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf']
-
-        def _path(pts: List[Tuple[float, float]]) -> str:
-            N = len(pts)
-            g0 = (pts[0][0] - xstep, pts[0][1])
-            gn = (pts[-1][0] + xstep, pts[-1][1])
-            apts = [g0] + pts + [gn]
-            d = f'M {pts[0][0]:.2f},{pts[0][1]:.2f}'
-            for j in range(N - 1):
-                p0, p1, p2, p3 = apts[j], apts[j+1], apts[j+2], apts[j+3]
-                cp1 = (p1[0] + (p2[0]-p0[0])/6, p1[1] + (p2[1]-p0[1])/6)
-                cp2 = (p2[0] - (p3[0]-p1[0])/6, p2[1] - (p3[1]-p1[1])/6)
-                if j == 0:
-                    cp1 = pts[0]
-                    cp2 = (cp2[0], pts[0][1])
-                elif j == N - 2:
-                    cp2 = pts[-1]
-                    cp1 = (cp1[0], pts[-1][1])
-                if j == 1 and N > 3:
-                    cp1 = (cp1[0], 2*pts[1][1] - pts[0][1])
-                if j == N - 3 and N > 3:
-                    cp2 = (cp2[0], 2*pts[-2][1] - pts[-1][1])
-                d += (f' C {cp1[0]:.2f},{cp1[1]:.2f}'
-                      f' {cp2[0]:.2f},{cp2[1]:.2f}'
-                      f' {p2[0]:.2f},{p2[1]:.2f}')
-            return d
-
+        title = f'braid={self.braid}' if plat else self.name
         lines = [
             f'<svg xmlns="http://www.w3.org/2000/svg"'
             f' width="{svg_w:.0f}" height="{svg_h:.0f}"'
-            f' viewBox="0 0 {svg_w:.0f} {svg_h:.0f}">',
-            f'  <title>Legendrian knot braid={self.braid}</title>',
+            f' viewBox="0 0 {svg_w:.2f} {svg_h:.2f}">',
+            f'  <title>Legendrian knot {title}</title>',
         ]
-        for k, strand in enumerate(strands):
-            pts = [(px(i + 1), py(y)) for i, y in enumerate(strand)]
-            d = _path(pts)
-            color = palette[k % len(palette)]
-            lines.append(
-                f'  <path d="{d}" stroke="{color}"'
-                f' stroke-width="{stroke_width}" fill="none"'
-                f' stroke-linecap="round"/>'
-            )
+        for k, _closed, cmds in paths:
+            d = ' '.join(c[0] if c[0] == 'Z' else c[0] + ' ' + ' '.join(fmt(q) for q in c[1:])
+                         for c in cmds)
+            stroke = palette[k % len(palette)] if color else 'black'
+            lines.append(f'  <path d="{d}" stroke="{stroke}" stroke-width="{stroke_width}"'
+                         f' fill="none" stroke-linecap="round" stroke-linejoin="round"/>')
+        if label_generators and plat:
+            for i, q in labels.items():
+                x, y = fmt(q).split(',')
+                lines.append(f'  <text x="{x}" y="{y}" font-size="{0.3 * scale:.1f}"'
+                             f' text-anchor="middle" dominant-baseline="central"'
+                             f' font-family="sans-serif">{i}</text>')
         lines.append('</svg>')
-        svg_text = '\n'.join(lines) + '\n'
         with open(filename, 'w') as fh:
-            fh.write(svg_text)
+            fh.write('\n'.join(lines) + '\n')
         return filename
 
 
@@ -4623,7 +4943,9 @@ def two_copy_shifted(leg: Leg) -> Leg:
     """
     Legendrian 2-copy of leg with shifted Maslov potential.
     Same as two_copy but the first component has Maslov seed 1 and the second
-    has seed 0, shifting the grading of one copy by 1.
+    has seed 0, shifting the grading of one copy by 1. Since a Maslov potential
+    also orients a link, the two components are oriented oppositely (in
+    two_copy, in parallel), so tb is 0 here against 4*tb(leg) for two_copy.
     Requires leg to be a single-component knot.
     """
     if leg.num_components != 1:

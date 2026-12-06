@@ -119,12 +119,14 @@ Leg([1, 3], maslov=[0, 0])            # 2-component link with explicit Maslov po
 
 The optional `maslov` parameter is a list of integers, one per link component (ordered by first appearance from the top of the front diagram). Each value sets the Maslov potential of the lower strand of the topmost left cusp on that component. For knots the default is `[0]`; for links it is `[0, 0, …]`. Grading-dependent invariants for links depend on the choice of Maslov potential.
 
+A Maslov potential also orients the link: strands whose potentials have the same parity point in the same direction (this fixes the orientation up to reversing every component at once, which changes nothing below). `tb` is computed for this orientation. Shifting one component's seed by an odd number reverses that component, which changes `tb` of a link by changing the sign of that component's linking numbers: tb(L) = Σ tb(Lᵢ) + 2 Σ_{i<j} lk(Lᵢ, Lⱼ). For example, `two_copy(K)` has parallel components and `two_copy_shifted(K)` antiparallel ones, so their `tb` are 4·tb(K) and 0.
+
 **Classical invariants:**
 
 | Property | Type | Description |
 |----------|------|-------------|
 | `num_components` | `int` | Number of link components |
-| `tb` | `int` | Thurston-Bennequin number |
+| `tb` | `int` | Thurston-Bennequin number; for a link, of the orientation determined by the Maslov potential (see above) |
 | `rot` | `int` (knots) / `Tuple[int,...]` (links) | Rotation number; returns `int` for knots, a per-component tuple for links |
 
 **DGA, augmentations, and rulings:**
@@ -147,10 +149,12 @@ The optional `maslov` parameter is a list of integers, one per link component (o
 ```python
 k.draw()                            # front projection (plat form); returns matplotlib Figure
 k.draw(label_generators=True)       # same, with generator labels
+k.draw(compact=False)               # one event per column, strands at their braid positions
 k.draw(method='tangle')             # tangle-sequence diagram (requires stored tangle)
 k.draw(method='grid')               # XO grid diagram (requires stored grid)
-k.draw(color=True)                  # color each strand/component (default color=False is black)
-k.export_svg('knot.svg')            # writes SVG of the plat diagram, returns filename
+k.draw(color=True)                  # color each arc, cusp to cusp (default color=False is black)
+k.export_svg('knot.svg')            # writes the same drawing as SVG (same options as draw)
+k.export_svg('knot.svg', split_at_cusps=True)  # one open path per arc instead of one closed path per component
 ```
 
 ### `DGA`
@@ -336,7 +340,7 @@ Module-level functions that build a new `Leg` from an existing one:
 | `whitehead_double(leg)` | Legendrian Whitehead double of `leg` |
 | `twisted_2cable(leg)` | Legendrian twisted 2-cable of `leg` |
 | `two_copy(leg)` | Legendrian 2-copy (push-off): 2-component link of `leg` and its push-off; `maslov=[0,0]` |
-| `two_copy_shifted(leg)` | Same as `two_copy` but with `maslov=[1,0]` |
+| `two_copy_shifted(leg)` | Same as `two_copy` but with `maslov=[1,0]`, so the two components are oriented oppositely (this changes `tb`, see the `maslov` note above) |
 | `split_augmentation(aug1, aug2, shifted=False)` | Given two Z/2 augmentations of a knot `K`, returns the induced split augmentation of `two_copy(K)` (of `two_copy_shifted(K)` if `shifted=True`; the generator correspondence is the same); pure comp-1 generators receive `aug1`'s values, pure comp-2 generators receive `aug2`'s values, mixed generators map to 0 |
 
 ```python
@@ -525,10 +529,9 @@ RUN_SLOW=1 python3 -m pytest test_legendrian.py
 ## Dependencies
 
 - Python 3.10+
-- `numpy`, `matplotlib` — used only by `draw` (`export_svg` needs neither)
-- `scipy` — used only for smooth-curve rendering in `draw` (falls back to polylines without it)
+- `matplotlib` — used only by `draw` (`export_svg` doesn't need it)
 
-The computational core uses only the standard library, so none of these are installed by default; the `[draw]` extra installs all three.
+Everything else uses only the standard library, so matplotlib isn't installed by default; the `[draw]` extra installs it.
 
 ## Related Projects
 
