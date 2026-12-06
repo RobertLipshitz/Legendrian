@@ -81,10 +81,10 @@ Atlas name — a string key into the built-in ATLAS dictionary.
     Leg('mK3_1')      mirror trefoil (unique representative)
     Leg('mK5_2.0')    first of two reps of mirror 5_2 (0-indexed)
 
-Dependencies (install via pip):
-    matplotlib    -- for Leg.draw()
-    numpy         -- for Leg.draw()
-    scipy         -- for smooth spline curves (optional; falls back to polyline)
+Dependencies:
+    None for computation (standard library only).  Leg.draw() needs
+    matplotlib and numpy, and uses scipy for smooth spline curves if present
+    (falling back to polylines).  `pip install "legendrian[draw]"` installs all three.
 
 License
 -------
@@ -2311,8 +2311,13 @@ class Leg:
         use_tangle : bool
             Deprecated. Use method='tangle' instead.
         """
-        import matplotlib.pyplot as plt
-        import numpy as np
+        try:
+            import matplotlib.pyplot as plt
+            import numpy as np
+        except ImportError as e:
+            raise ImportError(
+                f"Leg.draw() requires matplotlib and numpy ({e}); "
+                'install them with `pip install "legendrian[draw]"`.') from e
 
         # Backwards-compatibility shim
         if use_tangle:

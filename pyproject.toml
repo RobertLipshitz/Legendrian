@@ -4,16 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "legendrian"
-version = "0.3.0"
+dynamic = ["version"]
 description = "Legendrian knot and link invariants with an OO interface"
 requires-python = ">=3.10"
-dependencies = [
+dependencies = []
+
+[project.optional-dependencies]
+draw = [
     "matplotlib",
     "numpy",
     "scipy",
 ]
-
-[project.optional-dependencies]
 dev = [
     "pytest",
 ]
@@ -21,6 +22,9 @@ dev = [
 [tool.setuptools]
 py-modules = ["legendrian"]
 packages = ["auxiliary_data"]
+
+[tool.setuptools.dynamic]
+version = {attr = "legendrian.__version__"}
 
 [tool.setuptools.package-data]
 auxiliary_data = ["*.csv"]
