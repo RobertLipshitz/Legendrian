@@ -17,3 +17,10 @@ dependencies = [
 dev = [
     "pytest",
 ]
+
+[tool.setuptools]
+py-modules = ["legendrian"]
+packages = ["auxiliary_data"]
+
+[tool.setuptools.package-data]
+auxiliary_data = ["*.csv"]
