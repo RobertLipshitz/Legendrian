@@ -18,11 +18,10 @@ dev = [
 ]
 
 [tool.setuptools]
-py-modules = ["legendrian"]
-packages = ["auxiliary_data"]
+packages = ["legendrian", "legendrian.data"]
 
 [tool.setuptools.dynamic]
 version = {attr = "legendrian.__version__"}
 
 [tool.setuptools.package-data]
-auxiliary_data = ["*.csv"]
+"legendrian.data" = ["*.csv"]

@@ -8,12 +8,13 @@ The algorithms originate in a Mathematica notebook by Paul Melvin, extended by K
 
 | File | Description |
 |------|-------------|
-| `legendrian.py` | Primary API |
+| `legendrian/core.py` | The implementation: `Leg`, `DGA`, `Augmentation`, `GroundRing`, `ATLAS` |
+| `legendrian/__init__.py` | The public API (`from legendrian import Leg`, …) |
 | `test_legendrian.py` | Test suite |
-| `auxiliary_data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
-| `auxiliary_data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
-| `auxiliary_data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
-| `auxiliary_data/layer{1,2,3}.csv` | Downloaded CSV files from the Petkova atlas |
+| `legendrian/data/grid_atlas.py` | XO grid-diagram representatives from the [Ng Legendrian atlas](https://sites.math.duke.edu/~ng/atlas/); includes `minimize_generators` |
+| `legendrian/data/link_grid_atlas.py` | XO grid-diagram representatives for 2-component Legendrian links (Chongchitmate–Ng) |
+| `legendrian/data/petkova_atlas.py` | Loader for the [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas) CSV data |
+| `legendrian/data/layer{1,2,3}.csv` | Downloaded CSV files from the Petkova atlas |
 
 ## Quick Start
 
@@ -257,10 +258,10 @@ Data sourced from the [Legendrian knot atlas](https://sites.math.duke.edu/~ng/at
 
 ### Knot Grid Atlas
 
-`auxiliary_data/grid_atlas.py` provides XO grid-diagram representatives for Legendrian knots (the same data underlying `ATLAS`, but stored as raw grids rather than pre-computed braid words).
+`legendrian/data/grid_atlas.py` provides XO grid-diagram representatives for Legendrian knots (the same data underlying `ATLAS`, but stored as raw grids rather than pre-computed braid words).
 
 ```python
-from auxiliary_data.grid_atlas import GRID_ATLAS, minimize_generators
+from legendrian.data.grid_atlas import GRID_ATLAS, minimize_generators
 from legendrian import Leg
 
 list(GRID_ATLAS)                   # all available names
@@ -286,10 +287,10 @@ Returns `(best_xp, best_op, num_generators)`.
 
 ### Link Grid Atlas
 
-`auxiliary_data/link_grid_atlas.py` provides XO grid-diagram representatives for 2-component Legendrian links. It contains 108 link types (215 total representatives) covering links through 11 crossings, sourced from Cromwell diagrams in a link table compiled by Wutichai Chongchitmate (advised by Lenhard Ng), available from [Ng's webpage](https://sites.math.duke.edu/~ng/atlas/).
+`legendrian/data/link_grid_atlas.py` provides XO grid-diagram representatives for 2-component Legendrian links. It contains 108 link types (215 total representatives) covering links through 11 crossings, sourced from Cromwell diagrams in a link table compiled by Wutichai Chongchitmate (advised by Lenhard Ng), available from [Ng's webpage](https://sites.math.duke.edu/~ng/atlas/).
 
 ```python
-from auxiliary_data.link_grid_atlas import LINK_GRID_ATLAS
+from legendrian.data.link_grid_atlas import LINK_GRID_ATLAS
 from legendrian import Leg
 
 list(LINK_GRID_ATLAS)              # all available names, e.g. 'L2a1', 'm(L4a1)', ...
@@ -302,16 +303,16 @@ print(lnk.num_components)          # 2
 print(lnk.tb, lnk.rot)
 ```
 
-Grid conventions are identical to those in `auxiliary_data/grid_atlas.py`: rows 0-indexed from the bottom, columns from the left, vertical strands over horizontal strands. The `maslov` parameter must be supplied explicitly when computing graded invariants.
+Grid conventions are identical to those in `legendrian/data/grid_atlas.py`: rows 0-indexed from the bottom, columns from the left, vertical strands over horizontal strands. The `maslov` parameter must be supplied explicitly when computing graded invariants.
 
 **Naming convention:** `L2a1` = 2-component link with 2 crossings, alternating, first in table. Prefix `m(…)` = mirror. Names follow the Chongchitmate–Ng table.
 
 ### Petkova Atlas
 
-`auxiliary_data/petkova_atlas.py` provides a read-only loader for the separate [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas), which covers 466 knot types with 2696 Legendrian representatives. It is kept separate because it uses different conventions and is less established in the literature.
+`legendrian/data/petkova_atlas.py` provides a read-only loader for the separate [Petkova et al. atlas](https://github.com/ipetkova/LegendrianAtlas), which covers 466 knot types with 2696 Legendrian representatives. It is kept separate because it uses different conventions and is less established in the literature.
 
 ```python
-from auxiliary_data.petkova_atlas import layer1, layer1_by_knot, to_leg_grid
+from legendrian.data.petkova_atlas import layer1, layer1_by_knot, to_leg_grid
 from legendrian import Leg
 
 # Iterate all maximal-tb representatives
@@ -405,7 +406,7 @@ print(d.check_d_squared())
 
 ```python
 from legendrian import Leg
-from auxiliary_data.link_grid_atlas import LINK_GRID_ATLAS
+from legendrian.data.link_grid_atlas import LINK_GRID_ATLAS
 
 # 2-component link from the link atlas; maslov sets one potential per component
 lnk = Leg(LINK_GRID_ATLAS['L2a1'][0], maslov=[0, 0])
@@ -511,7 +512,7 @@ python3 -m pip install git+https://github.com/RobertLipshitz/Legendrian.git
 python3 -m pip install "legendrian[draw] @ git+https://github.com/RobertLipshitz/Legendrian.git"
 ```
 
-This installs `legendrian` and the `auxiliary_data` package (grid atlases and Petkova CSVs). Alternatively, clone the repository and work from its root directory.
+This installs the `legendrian` package, including `legendrian.data` (grid atlases and Petkova CSVs). Alternatively, clone the repository and work from its root directory.
 
 ## Running the Tests
 

@@ -1,7 +1,7 @@
 """
 test_legendrian.py
 
-Tests for legendrian.py (the object-oriented interface).
+Tests for the legendrian package.
 
 Run with:  pytest test_legendrian.py
 Single:    pytest test_legendrian.py::TestClassicalInvariants::test_trefoil_tb
@@ -19,14 +19,16 @@ from math import gcd as _gcd, inf
 import pytest
 
 from legendrian import (
-    Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS, _rank_zn,
-    _bilin_diff_mat_zp,
+    Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS,
     AugSearchLimitError, DEFAULT_AUG_SEARCH_LIMIT, DEFAULT_ONE_AUG_NODE_LIMIT,
     whitehead_double, twisted_2cable, two_copy, two_copy_shifted, split_augmentation,
+)
+from legendrian.core import (
+    _rank_zn, _bilin_diff_mat_zp,
     _smith_normal_form, _int_rank, _int_kernel_basis, _int_solve_in_basis,
     _eval_letter_z, _is_z_augmentation, _bilin_diff_mat_z, _format_z_group,
 )
-from auxiliary_data.grid_atlas import GRID_ATLAS, minimize_generators
+from legendrian.data.grid_atlas import GRID_ATLAS, minimize_generators
 
 
 # Decorator for expensive tests exercising code we rarely touch: skipped by
@@ -2806,7 +2808,7 @@ class TestGridInput:
 # Section 13: Grid-atlas round-trips
 # ---------------------------------------------------------------------------
 
-from auxiliary_data.grid_atlas import GRID_ATLAS as _GA
+from legendrian.data.grid_atlas import GRID_ATLAS as _GA
 
 
 def _build_grid_cases():
@@ -2985,7 +2987,7 @@ class TestPolynomialRealityCheck:
 # Section 15: Link grid atlas — structural and DGA sanity checks
 # ---------------------------------------------------------------------------
 
-from auxiliary_data.link_grid_atlas import LINK_GRID_ATLAS as _LGA
+from legendrian.data.link_grid_atlas import LINK_GRID_ATLAS as _LGA
 
 
 def _build_link_cases():
@@ -3895,7 +3897,7 @@ class TestOneAug:
 # Section 18: minimize_generators
 # ---------------------------------------------------------------------------
 
-from auxiliary_data.grid_atlas import minimize_generators as _min_gen
+from legendrian.data.grid_atlas import minimize_generators as _min_gen
 
 
 def _ng(grid):
@@ -3943,7 +3945,7 @@ def test_minimize_generators_link_atlas():
 # Section 19: Petkova atlas loader
 # ---------------------------------------------------------------------------
 
-from auxiliary_data.petkova_atlas import (
+from legendrian.data.petkova_atlas import (
     _DATA_DIR as _PETKOVA_DATA_DIR,
     layer1 as _petkova_layer1,
     layer2 as _petkova_layer2,
@@ -3956,7 +3958,7 @@ from auxiliary_data.petkova_atlas import (
 _PETKOVA_AVAILABLE = (_PETKOVA_DATA_DIR / 'layer1.csv').exists()
 _petkova_skip = pytest.mark.skipif(
     not _PETKOVA_AVAILABLE,
-    reason='Petkova CSV data not present in auxiliary_data/',
+    reason='Petkova CSV data not present in legendrian/data/',
 )
 
 _PETKOVA_STRIDE = 4  # sample every Nth layer-1 entry for to_leg_grid checks
@@ -5127,7 +5129,7 @@ class TestLinkTbOrientation:
 
     def test_odd_seed_shift_reverses_component(self):
         """L2a1: an odd shift of one seed changes tb by -4 lk = -4."""
-        from auxiliary_data.link_grid_atlas import LINK_GRID_ATLAS
+        from legendrian.data.link_grid_atlas import LINK_GRID_ATLAS
         g = LINK_GRID_ATLAS['L2a1'][0]
         assert Leg(g, maslov=[0, 0]).tb - Leg(g, maslov=[1, 0]).tb == 4
         assert Leg(g, maslov=[0, 0]).tb == Leg(g, maslov=[2, 0]).tb
@@ -5165,3 +5167,32 @@ class TestWordOrder:
         e1 = Augmentation({g: 1 for g in [3, 6, 10, 12, 14]}, d, 0)
         assert d.lin_hom(e0, e1) == {-1: 1, 0: 2}
         assert d.lin_hom(e1, e0) == {0: 2, 1: 1}
+
+
+class TestPackage:
+
+    def test_init_lists_every_public_name(self):
+        """legendrian/__init__.py exports every public class, function and
+        constant defined in legendrian/core.py."""
+        import inspect
+        import legendrian
+        import legendrian.core as core
+        public = {name for name, obj in vars(core).items()
+                  if not name.startswith('_')
+                  and (name.isupper()
+                       or ((inspect.isclass(obj) or inspect.isfunction(obj))
+                           and obj.__module__ == core.__name__))}
+        assert public == set(legendrian.__all__)
+        assert all(hasattr(legendrian, name) for name in legendrian.__all__)
+
+    def test_settings_forward_to_core(self):
+        """Setting a DEFAULT_* on the package changes what core reads."""
+        import legendrian
+        import legendrian.core as core
+        saved = core.DEFAULT_GROUND_RING
+        try:
+            legendrian.DEFAULT_GROUND_RING = GroundRing.Zn(3)
+            assert core.DEFAULT_GROUND_RING == GroundRing.Zn(3)
+            assert Leg('mK3_1').dga().ring == GroundRing.Zn(3)
+        finally:
+            legendrian.DEFAULT_GROUND_RING = saved

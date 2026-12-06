@@ -1,5 +1,5 @@
 """
-legendrian.py
+legendrian/core.py
 
 Python implementation of Legendrian knot and link invariants,
 with an object-oriented interface.
@@ -104,8 +104,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 from __future__ import annotations
-
-__version__ = "0.5.0"
 
 import re
 from collections import Counter

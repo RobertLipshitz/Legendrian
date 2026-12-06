@@ -12,12 +12,12 @@ License note: the upstream repository has no explicit license as of May 2026.
 Use is with the permission of the author (I. Petkova, personal communication,
 May 19, 2026).
 
-The atlas is kept separate from grid_atlas.py / ATLAS in legendrian.py because
+The atlas is kept separate from grid_atlas.py / ATLAS in legendrian/core.py because
 it uses different knot-naming conventions and is less established in the
 mathematical literature.
 
-Data files (in auxiliary_data/)
-------------------------------
+Data files (in legendrian/data/)
+--------------------------------
 layer1.csv  -- 2696 maximal-tb Legendrian representatives with actual grid
                diagrams (X/O permutations) and classical invariants.
 layer2.csv  -- 2219 first stabilisations: tb, r, parent G-IDs.  No grid data.
@@ -28,7 +28,7 @@ Knot naming
 Uses Hoste-Thistlethwaite notation: '8a1', 'm8a2', '11n38', etc.
   <crossing_count> a|n <index>   (a = alternating, n = non-alternating)
   m prefix = mirror image
-This differs from the Rolfsen-style 'K8_19' names used in legendrian.py.
+This differs from the Rolfsen-style 'K8_19' names used in legendrian/core.py.
 
 Grid conventions (layer 1)
 --------------------------
