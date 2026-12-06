@@ -2828,6 +2828,11 @@ class DGA:
     ) -> 'DGA':
         """A Leg-less semifree DGA (e.g. the output of simplify()).
 
+        differential is in DGA.differential's format and word order (one
+        {word: coeff} dict per generator, Leibniz rule
+        ∂(xy) = (∂x)y + (-1)^|x| x(∂y)), so a differential copied from a paper
+        that uses this standard convention can be entered as written.
+
         names, if given, is one display label per generator (used by
         print_differential); it must have the same length as gradings.
         """
@@ -2898,7 +2903,10 @@ class DGA:
             l_abs = {abs(x) for x in l_path if abs(x) > 0}
             if u_abs & l_abs:
                 return None
-            return (list(reversed(pos(u_path))) + pos(l_path), coeff)
+            # The disk's boundary read counterclockwise from its positive corner:
+            # the lower path backwards, then the upper path (the standard word
+            # order of Chekanov, Bourgeois-Chantraine and NRSSZ).
+            return (list(reversed(pos(l_path))) + pos(u_path), coeff)
 
         def glue_lists_enhanced(ub, lbenhanced):
             # Every glued (upper, lower) pair is a distinct disk and is counted
@@ -3013,6 +3021,10 @@ class DGA:
         orientation: lower-strand Maslov potential odd → λ_c (k=+1), even → λ_c^{-1}
         (k=-1)). Z/n (including Z/2) integer coefficients are reduced mod n;
         λ_c letters remain symbolic for evaluation at augmentation time.
+
+        Words are in the standard order of [Ch02], [BC14] and [NRSSZ20]: the
+        product is concatenation and the Leibniz rule is
+        ∂(xy) = (∂x)y + (-1)^|x| x(∂y).
         """
         if self._differential is not None:
             return self._differential
@@ -3062,12 +3074,11 @@ class DGA:
                         continue  # ∂t_c = 0: only chord positions differentiate
                     prefix = word[:pos]
                     suffix = word[pos + 1:]
-                    right_sign = (-1) ** sum(
-                        _letter_grading(word[j], gr) for j in range(pos + 1, len(word))
-                    )
+                    # Leibniz rule d(xy) = (dx)y + (-1)^|x| x(dy)
+                    sign = (-1) ** sum(_letter_grading(g, gr) for g in prefix)
                     for d_word, d_coeff in d_pairs[gen - 1]:
                         new_word = _word_mul(_word_mul(prefix, d_word), suffix)
-                        count[new_word] = count.get(new_word, 0) + coeff * right_sign * d_coeff
+                        count[new_word] = count.get(new_word, 0) + coeff * sign * d_coeff
             if n is None:
                 if any(v != 0 for v in count.values()):
                     return False
@@ -3855,6 +3866,10 @@ class DGA:
         Poincaré-Chekanov polynomial for aug0 (aug1 omitted -- the diagonal,
         single-augmentation linearized polynomial) or for the ordered pair
         (aug0, aug1) (bilinearized, Bourgeois-Chantraine) when aug1 is given.
+        As in [BC14], the bilinearized differential applies aug0 to the letters
+        left of the differentiated chord in each word and aug1 to those on its
+        right, so this is BC's LCH^{aug0,aug1}; in general it differs from
+        lin_hom(aug1, aug0).
 
         aug0, aug1 must both be grading_mod-graded augmentations of this DGA
         (e.g. drawn from self.augmentations(grading_mod=grading_mod)). The
@@ -4556,17 +4571,12 @@ class Augmentation:
             for dv in dual_vecs:
                 dual_co_basis.append([space[i] for i in range(n_k) if dv[i]])
 
-        # Precompute: ordered pair (a,b) → generators whose d2 contains (a,b).
-        # DGA.differential's word order is the reverse of the m2 formula's
-        # left-to-right product convention (see check_d_squared's
-        # suffix-graded sign -- the internal word order is consistently the
-        # opposite-algebra one), so a 2-letter monomial (x, y) here encodes
-        # the pair (y, x) for m2 purposes.
+        # Precompute: ordered pair (a,b) → generators whose d2 contains the word ab.
         pair_to_gens: Dict[tuple, List[int]] = {}
         for i, poly in enumerate(double_diff):
             for m in poly:
                 if len(m) == 2:
-                    pair_to_gens.setdefault((m[1], m[0]), []).append(i + 1)
+                    pair_to_gens.setdefault((m[0], m[1]), []).append(i + 1)
 
         def decode_product(result_gens):
             """Decode m2 output via Kronecker pairing with the chain-cycle co_basis.

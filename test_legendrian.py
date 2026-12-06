@@ -259,14 +259,11 @@ class TestDifferential:
         assert d[2] == {}
 
     def test_trefoil_diff_cusp(self):
-        """d(a4) = a1*a2*a3 + a3 + a1 + 1, as a set of monomials mod 2 -- word
-        order (3,2,1) here matches the word-order convention DGA.differential
-        uses uniformly for every ring; it's a convention choice, not a
-        content difference (same generators/degree either way, and
-        check_d_squared confirms d^2=0)."""
+        """d(a4) = 1 + a1 + a3 + a1*a2*a3 (Chekanov's trefoil), as a set of
+        monomials mod 2, in the standard word order."""
         d = Leg(TREFOIL).dga().differential
         terms = frozenset(tuple(m) for m in d[3])
-        assert terms == frozenset([(3, 2, 1), (3,), (1,), ()])
+        assert terms == frozenset([(1, 2, 3), (3,), (1,), ()])
 
 
 
@@ -1711,14 +1708,14 @@ class TestCheckDSquared:
 
     def test_noncommutativity_detected(self):
         """
-        Reversing the word (4,2,7) to (7,2,4) in d(gen 8) of M52_A breaks d^2=0.
+        Reversing the word (7,2,4) to (4,2,7) in d(gen 8) of M52_A breaks d^2=0.
         The monomials differ only in order, which matters in the noncommutative algebra.
         """
         k = Leg(M52_A)
         d_bad = copy.deepcopy(k.dga().differential)
         poly = d_bad[7]
-        assert (4, 2, 7) in poly and (7, 2, 4) not in poly
-        poly[(7, 2, 4)] = poly.pop((4, 2, 7))
+        assert (7, 2, 4) in poly and (4, 2, 7) not in poly
+        poly[(4, 2, 7)] = poly.pop((7, 2, 4))
         assert k.dga().check_d_squared(), "original should satisfy d^2 = 0"
         bad_dga = DGA(k, GroundRing.Z2)
         bad_dga._differential = d_bad
@@ -1739,22 +1736,23 @@ class TestCheckDSquaredZ:
                     f"d^2 != 0 over Z[λ] for {name}: {b}"
 
     def test_commuted_monomial_detected(self):
-        """Commuting [3,1] → [1,3] in d(gen 7) of 4_1 breaks d^2=0."""
+        """Commuting [1,3] → [3,1] in d(gen 7) of 4_1 breaks d^2=0."""
         k = Leg(FIG_EIGHT)
         zlam = k.dga('Zlambda')
         d_bad = copy.deepcopy(zlam.differential)
-        d_bad[6][(1, 3)] = d_bad[6].pop((3, 1))
+        d_bad[6][(3, 1)] = d_bad[6].pop((1, 3))
         assert zlam.check_d_squared(), "original should satisfy d^2 = 0"
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
         bad_dga._differential = d_bad
         assert not bad_dga.check_d_squared(), "commuted word should break d^2 = 0"
 
     def test_wrong_sign_detected(self):
-        """Flipping the sign of [11,8,7] in d(gen 12) of 4_1 from -1 to +1 breaks d^2=0."""
+        """Flipping the sign of [7,8,11] in d(gen 12) of 4_1 from -1 to +1 breaks d^2=0."""
         k = Leg(FIG_EIGHT)
         zlam = k.dga('Zlambda')
         d_bad = copy.deepcopy(zlam.differential)
-        d_bad[11][(11, 8, 7)] = +1
+        assert d_bad[11][(7, 8, 11)] == -1
+        d_bad[11][(7, 8, 11)] = +1
         assert zlam.check_d_squared(), "original should satisfy d^2 = 0"
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
         bad_dga._differential = d_bad
@@ -4933,31 +4931,8 @@ class TestAugmentationBilinHomZWrappers:
 # The first known examples of torsion in linearized Legendrian contact
 # homology, transcribed directly from the differentials in [LN25].
 #
-# Word-order convention: this paper's Leibniz-rule sign convention (stated in
-# its background section as counting corners of holomorphic disks) turns out
-# to be the OPPOSITE multiplication order from legendrian.py's internal word
-# representation -- confirmed empirically (reversing every word makes
-# check_d_squared() pass) and explainable precisely: check_d_squared's sign
-# for differentiating a letter is based on the grading of the SUFFIX (the
-# letters after it), which is exactly the Koszul sign you get by carrying the
-# ordinary (prefix-based) graded Leibniz rule through to the OPPOSITE algebra
-# (a*op*b := b (x) a). So transcribing this paper's words as literally written
-# and then reversing each one converts to legendrian.py's convention, with no
-# other changes needed. All words below are written exactly as in the paper
-# (left to right) and reversed at DGA-construction time via _rev_words.
-
-def _rev_words(diff):
-    """Reverse every word in a differential (list of {word: coeff} dicts) --
-    see the word-order-convention note above."""
-    out = []
-    for poly in diff:
-        newpoly: dict = {}
-        for word, coeff in poly.items():
-            rword = tuple(reversed(word))
-            newpoly[rword] = newpoly.get(rword, 0) + coeff
-        out.append(newpoly)
-    return out
-
+# All words below are written exactly as in the paper (left to right), which
+# is also DGA.differential's word order.
 
 def _m8_21_dga():
     """Lambda_0, [LN25] Section 3.2 ("Torsion for m(8_21)"): 11 generators
@@ -4965,13 +4940,13 @@ def _m8_21_dga():
     (n,-1,1,0,0,1,-1) for n in Z; the paper computes LCH^{eps_n}(Lambda_0) in
     closed form (see test_m8_21_matches_paper)."""
     gradings = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, -1]           # a1..a11
-    diff = _rev_words([
+    diff = [
         {}, {(4, 11): 1}, {}, {}, {(11, 1): -1}, {}, {(1, 4): -1},
         {(('lambda', 0, 1),): 1, (1,): 1, (3,): 1, (1, 2, 3): 1, (7, 11, 3): 1},
         {(): 1, (1, 6): -1, (3, 2, 1, 6): -1, (3, 4): -1, (3, 6): -1, (3, 4, 5, 6): -1},
         {(): 1, (4,): -1, (6,): -1, (6, 5, 4): -1, (6, 11, 7): -1},
         {},
-    ])
+    ]
     return DGA.abstract(gradings=gradings, differential=diff, ring=GroundRing.ZLAMBDA,
                          rot=0, num_components=1)
 
@@ -4987,14 +4962,14 @@ def _m9_45_dga():
     eps_n(a10)=eps_n(a11)=1; the paper computes LCH^{eps_n}(Lambda_1) in
     closed form (see test_m9_45_matches_paper)."""
     gradings = [0, 0, 0, 1, 2, -2, -1, 1, 1, 0, 0, 1, 1]      # a1..a13 (k=1)
-    diff = _rev_words([
+    diff = [
         {}, {(4, 6): 1}, {}, {}, {(1, 4): -1}, {}, {(6, 1): 1},
         {(('lambda', 0, 1),): 1, (1,): 1, (3,): 1, (1, 2, 3): 1, (5, 6, 3): 1},
         {(): 1, (1, 10): -1, (3, 10): -1, (3, 2, 1, 10): -1, (3, 4, 7, 10): -1},
         {}, {},
         {(): 1, (10, 11): -1},
         {(): 1, (11,): -1, (11, 6, 5): -1, (11, 7, 4): -1},
-    ])
+    ]
     return DGA.abstract(gradings=gradings, differential=diff, ring=GroundRing.ZLAMBDA,
                          rot=0, num_components=1)
 
@@ -5156,3 +5131,37 @@ class TestLinkTbOrientation:
         g = LINK_GRID_ATLAS['L2a1'][0]
         assert Leg(g, maslov=[0, 0]).tb - Leg(g, maslov=[1, 0]).tb == 4
         assert Leg(g, maslov=[0, 0]).tb == Leg(g, maslov=[2, 0]).tb
+
+
+class TestWordOrder:
+    """Words are in the standard order ([Ch02], [BC14], [NRSSZ20]): Leibniz rule
+    ∂(xy) = (∂x)y + (-1)^|x| x(∂y), and the bilinearized differential applies
+    aug0 left of the differentiated chord, aug1 right."""
+
+    def test_reversed_words_break_d_squared(self):
+        """Over Z the Leibniz sign fixes the word order: the geometric
+        differential has d²=0, its word-reversal does not."""
+        dga = Leg(FIG_EIGHT).dga('Zlambda')
+        rev = [{tuple(reversed(w)): c for w, c in poly.items()} for poly in dga.differential]
+        bad = DGA.abstract(gradings=dga.gradings, differential=rev,
+                           ring=GroundRing.ZLAMBDA, rot=0, num_components=1)
+        assert dga.check_d_squared() and not bad.check_d_squared()
+
+    def test_bilinear_sides(self):
+        """∂x = ab, ε0 = {a}, ε1 = {b}: d^{ε0,ε1}x = ε0(a)b + aε1(b) = a + b,
+        while d^{ε1,ε0}x = 0."""
+        d = DGA.abstract(gradings=[0, 0, 1], differential=[{}, {}, {(1, 2): 1}],
+                         ring=GroundRing.Z2, rot=0, num_components=1)
+        e0 = Augmentation({1: 1}, d, 0)
+        e1 = Augmentation({2: 1}, d, 0)
+        assert d.lin_hom(e0, e1) == {0: 1}
+        assert d.lin_hom(e1, e0) == {0: 2, 1: 1}
+
+    def test_mk8_21_asymmetric_pair(self):
+        """Regression pin for a geometric asymmetric pair (the old reversed
+        word order gave these two answers swapped)."""
+        d = Leg('mK8_21').dga()
+        e0 = Augmentation({g: 1 for g in [7, 10, 11, 14]}, d, 0)
+        e1 = Augmentation({g: 1 for g in [3, 6, 10, 12, 14]}, d, 0)
+        assert d.lin_hom(e0, e1) == {-1: 1, 0: 2}
+        assert d.lin_hom(e1, e0) == {0: 2, 1: 1}
