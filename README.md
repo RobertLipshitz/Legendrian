@@ -166,7 +166,7 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 | Member | Description |
 |--------|-------------|
 | `differential` | Differential, same format for every ring. Lazy, cached. Supported for links over all rings. A list of `{word: coeff}` dicts, where `word` is a tuple of letters, each either a chord (`int`) or a basepoint power `('lambda', c, k)` meaning `t_c^k` at that position (`c` = 0-indexed component; fully noncommutative — basepoints don't commute with chords or with each other, only adjacent same-component powers merge). Coefficients are integers over Z[λ]; over Z/n (Z/2 included — `n=2` is just another prime) they are reduced mod n, while the λ_c letters remain symbolic (evaluating to the only unit, 1, over Z/2). |
-| `augmentations(grading_mod, lambda_values, max_search)` | All augmentations; cached by `(grading_mod, lambda_values)`. Same linear-presolve + brute-force algorithm for every ring, Z/2 included. For Z/n (n>2): default sends λ→−1 for knots; for links, searches over all units (Z/n)^× per component. Override via `lambda_values={comp: val, …}`. Each returned `Augmentation.data` includes `('lambda', c)` keys for Z/n links. See the search-limit note below for `max_search`. |
+| `augmentations(grading_mod, lambda_values, max_search)` | All augmentations; cached by `(grading_mod, lambda_values)`. Same linear-presolve + brute-force algorithm for every ring, Z/2 included. For Z/n (n>2): default sends λ→−1 for knots; for links, searches over all units (Z/n)^× per component. Override via `lambda_values={comp: val, …}`. Each returned `Augmentation.data` includes a `('lambda', c)` key for every component. See the search-limit note below for `max_search`. |
 | `one_aug(grading_mod=0, simplify=True, max_nodes=…)` | A *single* `Augmentation`, or `None` if there are none — without enumerating all of them. Backtracking search with constraint propagation and fail-first branching; stops at the first augmentation found. On large diagrams this is dramatically faster than `augmentations()` and succeeds where it would raise `AugSearchLimitError`. `simplify=True` (default) searches `self.simplify()` and lifts the result back via `pullback_augmentation` (existence-preserving). `max_nodes` is a backtracking-node budget (see the search-limit note). Reuses the `augmentations()` cache in both directions (returns a cached augmentation if the set is already enumerated; records proven emptiness as `[]`); the search result itself is not separately cached. Not supported over Z[λ]. |
 | `all_lin_hom(grading_mod, as_str, max_search)` | Distinct Poincaré-Chekanov polynomials; `as_str=True` returns strings. Cached. `max_search` is forwarded to `augmentations` (see the search-limit note below). |
 | `lin_hom_reps(grading_mod)` | `(poly, representative_augmentation)` pairs, one per distinct polynomial. |
@@ -195,7 +195,8 @@ A single augmentation ε: (DGA generators) → (ground ring). Obtained via `DGA.
 
 | Member | Description |
 |--------|-------------|
-| `data` | Raw augmentation data (Z/2: list of generators sent to 1; Z/p: dict generator → value) |
+| `data` | Dict, the same format for every ring: generator (1-indexed) → nonzero value, listing only the generators not sent to 0, plus `('lambda', c)` → unit value for each component `c` (always 1 over Z/2) |
+| `support` | Sorted list of the generators sent to a nonzero value (over Z/2, the generators sent to 1) |
 | `dga` | The parent `DGA` |
 | `lin_hom` | Poincaré-Chekanov polynomial `{grading: dim}` for this single augmentation (the diagonal only — see `DGA.lin_hom(aug0, aug1)` for the bilinearized polynomial of an ordered pair, which isn't symmetric so isn't offered as a method here); cached |
 | `format_poincare()` | `lin_hom` formatted as a polynomial string in t |
@@ -336,7 +337,7 @@ Module-level functions that build a new `Leg` from an existing one:
 | `twisted_2cable(leg)` | Legendrian twisted 2-cable of `leg` |
 | `two_copy(leg)` | Legendrian 2-copy (push-off): 2-component link of `leg` and its push-off; `maslov=[0,0]` |
 | `two_copy_shifted(leg)` | Same as `two_copy` but with `maslov=[1,0]` |
-| `split_augmentation(aug1, aug2)` | Given two Z/2 augmentations of a knot `K`, returns the induced split augmentation of `two_copy(K)`; pure comp-1 generators receive `aug1`'s values, pure comp-2 generators receive `aug2`'s values, mixed generators map to 0 |
+| `split_augmentation(aug1, aug2, shifted=False)` | Given two Z/2 augmentations of a knot `K`, returns the induced split augmentation of `two_copy(K)` (of `two_copy_shifted(K)` if `shifted=True`; the generator correspondence is the same); pure comp-1 generators receive `aug1`'s values, pure comp-2 generators receive `aug2`'s values, mixed generators map to 0 |
 
 ```python
 from legendrian import Leg, whitehead_double, twisted_2cable, two_copy, two_copy_shifted, split_augmentation

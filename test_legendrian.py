@@ -19,7 +19,7 @@ from math import gcd as _gcd, inf
 import pytest
 
 from legendrian import (
-    Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS, _rank_f2,
+    Leg, DGA, Augmentation, GroundRing, DEFAULT_GROUND_RING, ATLAS, _rank_zn,
     _bilin_diff_mat_zp,
     AugSearchLimitError, DEFAULT_AUG_SEARCH_LIMIT, DEFAULT_ONE_AUG_NODE_LIMIT,
     whitehead_double, twisted_2cable, two_copy, two_copy_shifted, split_augmentation,
@@ -75,7 +75,7 @@ def _z2_letter_survives(letter, s) -> bool:
 
 def _is_valid_z2_aug(aug):
     """Check that aug satisfies ε ∘ d = 0 over Z/2 on its DGA."""
-    s = set(aug.data)
+    s = set(aug.support)
     for poly in aug.dga.differential:
         if sum(1 for mono in poly if all(_z2_letter_survives(g, s) for g in mono)) % 2 != 0:
             return False
@@ -280,7 +280,7 @@ class TestAugmentations:
     def _aug_is_valid(augm: Augmentation) -> bool:
         """Re-verify ε∘∂ = 0 over Z/2. Only correct for Z/2 augmentations."""
         d = augm.dga.differential
-        eps_set = set(augm.data)
+        eps_set = set(augm.support)
         for poly in d:
             if sum(1 for mono in poly
                    if all(_z2_letter_survives(x, eps_set) for x in mono)) % 2 != 0:
@@ -291,7 +291,7 @@ class TestAugmentations:
         assert len(Leg(TREFOIL).augmentations()) == 5
 
     def test_trefoil_aug_set(self):
-        augms = [frozenset(a.data) for a in Leg(TREFOIL).augmentations()]
+        augms = [frozenset(a.support) for a in Leg(TREFOIL).augmentations()]
         expected = [frozenset(s) for s in [[1], [3], [1, 2], [2, 3], [1, 2, 3]]]
         assert sorted(augms, key=sorted) == sorted(expected, key=sorted)
 
@@ -327,7 +327,7 @@ class TestAugmentations:
         k = Leg(TREFOIL)
         gr = k.grading
         for augm in k.augmentations():
-            for g in augm.data:
+            for g in augm.support:
                 assert gr[g - 1] == 0
 
     def test_augmentation_back_references(self):
@@ -347,7 +347,7 @@ class TestAugmentations:
         assert not any(x == 0 for x in hopf.grading), "precondition: no grade-0 gens"
         augs = hopf.augmentations()
         assert len(augs) == 1
-        assert augs[0].data == []
+        assert augs[0].support == []
 
 
 # ---------------------------------------------------------------------------
@@ -561,13 +561,13 @@ class TestHomologyBasis:
         """Every basis vector returned by homology_basis is in ker(linearized differential)."""
         for dga, augm in self._z2_augmentations_through_9():
             gs = dga._gens_spaces
-            ld = dga._bilin_diff_f2(augm, augm)
             for k, space_basis in enumerate(augm.homology_basis()):
                 space = gs[k]
                 # No outgoing differential from the last grading space
                 if k + 1 >= len(gs) or not gs[k + 1]:
                     continue
-                mat = dga._diff_matrix_f2(k + 1, ld)
+                mat = _bilin_diff_mat_zp(space, gs[k + 1], dga.differential,
+                                         augm.data, augm.data, 2)
                 if not mat or not mat[0]:
                     continue
                 for vec in space_basis:
@@ -586,7 +586,6 @@ class TestHomologyBasis:
         Equivalently: no basis vector (or their sum) is a boundary."""
         for dga, augm in self._z2_augmentations_through_9():
             gs = dga._gens_spaces
-            ld = dga._bilin_diff_f2(augm, augm)
             for k, space_basis in enumerate(augm.homology_basis()):
                 if not space_basis:
                     continue
@@ -595,20 +594,21 @@ class TestHomologyBasis:
                 if k == 0 or not gs[k - 1]:
                     im_rows = []
                 else:
-                    mat_in = dga._diff_matrix_f2(k, ld)
+                    mat_in = _bilin_diff_mat_zp(gs[k - 1], space, dga.differential,
+                                                augm.data, augm.data, 2)
                     if mat_in and mat_in[0]:
                         n_cols = len(mat_in[0])
                         im_rows = [[mat_in[r][c] for r in range(len(mat_in))]
                                    for c in range(n_cols)]
                     else:
                         im_rows = []
-                # Cohom basis vectors as coordinate rows
+                # Homology basis vectors as coordinate rows
                 cohom_rows = [
                     [dict(vec).get(g, 0) for g in space]
                     for vec in space_basis
                 ]
-                rank_im = _rank_f2(im_rows)
-                rank_combined = _rank_f2(im_rows + cohom_rows)
+                rank_im = _rank_zn(im_rows, 2)
+                rank_combined = _rank_zn(im_rows + cohom_rows, 2)
                 assert rank_combined == rank_im + len(cohom_rows), (
                     f"grade-space {k}: homology_basis vectors not independent of image"
                 )
@@ -887,26 +887,6 @@ class TestBilinHom:
             assert saw_orientation, \
                 f"{braid}: no orientation-sensitive pair -- the swap check is vacuous"
 
-    def test_dim_homology_matches_lin_hom(self):
-        """dim_homology(place, aug0, aug1) at place k should match lin_hom(aug0, aug1)
-        at grading max(gradings) - k + 1 -- the place<->grading correspondence used
-        internally by _lin_hom_as_dict for grading_mod=0. Covers both the diagonal
-        (aug1 defaulted) and bilinear cases, over Z/2 and Z/3."""
-        for ring in ('Z2', 'Z3'):
-            for braid in (TREFOIL, FIG_EIGHT):
-                dga = Leg(braid).dga(ring)
-                augs = dga.augmentations()
-                max_g = max(dga.gradings)
-                num_places = len(dga._gens_spaces)
-                for e0, e1 in product(augs[:3], augs[:3]):
-                    poly = dga.lin_hom(e0, e1)
-                    for k in range(1, num_places + 1):
-                        assert dga.dim_homology(k, e0, e1) == poly.get(max_g - k + 1, 0)
-                for e0 in augs[:3]:
-                    poly_diag = dga.lin_hom(e0)
-                    for k in range(1, num_places + 1):
-                        assert dga.dim_homology(k, e0) == poly_diag.get(max_g - k + 1, 0)
-
     def test_bc_trefoil_table(self):
         """Bourgeois-Chantraine, Bilinearised LCH, Section 9 (Examples), the
         maximal-tb right-handed trefoil over Z/2.  Their DGA (5 generators):
@@ -1103,14 +1083,13 @@ class TestAugHomotopy:
         assert dga.aug_homotopic(e1_inconsistent, e0) is False
 
     def test_negative_control_z2(self):
-        """Same shape as test_negative_control_zp, over Z/2 (the
-        _bilin_diff_f2-based code path, not _homotopy_mat_zp)."""
+        """Same shape as test_negative_control_zp, over Z/2."""
         diff = [{(3,): 1}, {(3,): 1}, {}]
         dga = DGA.abstract(gradings=[0, 0, -1], differential=diff,
                            ring=GroundRing.Z2, rot=0, num_components=1)
-        e0 = Augmentation([], dga, grading_mod=0)
-        e1_consistent = Augmentation([1, 2], dga, grading_mod=0)
-        e1_inconsistent = Augmentation([1], dga, grading_mod=0)
+        e0 = Augmentation({}, dga, grading_mod=0)
+        e1_consistent = Augmentation({1: 1, 2: 1}, dga, grading_mod=0)
+        e1_inconsistent = Augmentation({1: 1}, dga, grading_mod=0)
         assert dga.aug_homotopic(e0, e1_consistent) is True
         assert dga.aug_homotopic(e0, e1_inconsistent) is False
 
@@ -1517,18 +1496,15 @@ class TestCupProduct:
         """
         for label, braid in [('trefoil', TREFOIL), ('mK9_47', ATLAS['mK9_47'][0])]:
             augm = Leg(braid).augmentations()[0]
-            ld = augm.dga._bilin_diff_f2(augm, augm)
+            allg = list(range(1, len(augm.dga.gradings) + 1))
+            # d1[r][c] = coefficient of generator r+1 in d₁(generator c+1)
+            d1 = _bilin_diff_mat_zp(allg, allg, augm.dga.differential, augm.data, augm.data, 2)
             _, _, dual_co_basis = augm.double_products(return_dual_basis=True)
 
             def apply_d1T(gen_support):
                 # d₁ᵀ(h) = {a : h appears in d₁(a)}, summed over h in gen_support
-                result: set = set()
-                for h in gen_support:
-                    for a_idx, poly in enumerate(ld):
-                        for mono in poly:
-                            if mono[0] == h:
-                                result ^= {a_idx + 1}
-                return result
+                return {c + 1 for c in range(len(allg))
+                        if sum(d1[h - 1][c] for h in gen_support) % 2}
 
             for alpha in dual_co_basis:
                 d1T = apply_d1T(alpha)
@@ -1790,7 +1766,7 @@ class TestCheckDSquaredZ:
 # ---------------------------------------------------------------------------
 
 def _aug_key(aug):
-    return frozenset(aug.data) if isinstance(aug.data, list) else frozenset(aug.data.items())
+    return frozenset(aug.data.items())
 
 
 def _lin_hom_summary_key(summary):
@@ -2051,9 +2027,7 @@ class TestDGASimplify:
 
 def _aug_canon(a):
     """Hashable canonical form of an Augmentation's data, for set comparison."""
-    if isinstance(a.data, list):
-        return ('L', tuple(sorted(a.data)))
-    return ('D', tuple(sorted(a.data.items(), key=lambda kv: str(kv[0]))))
+    return tuple(sorted(a.data.items(), key=lambda kv: str(kv[0])))
 
 
 class TestPullbackAugmentation:
@@ -2076,12 +2050,12 @@ class TestPullbackAugmentation:
         assert s.names == ['a', 'b']           # survivors
         assert dga.check_d_squared() and s.check_d_squared()
         # B's generators are renumbered a->1, b->2.
-        eps_both = Augmentation([1, 2], s, 0)  # a=1, b=1
-        assert s.pullback_augmentation(eps_both).data == [1, 2, 3]  # y forced to 1
-        eps_a = Augmentation([1], s, 0)        # a=1, b=0
-        assert s.pullback_augmentation(eps_a).data == [1]           # y forced to 0
-        eps_none = Augmentation([], s, 0)
-        assert s.pullback_augmentation(eps_none).data == []
+        eps_both = Augmentation({1: 1, 2: 1}, s, 0)  # a=1, b=1
+        assert s.pullback_augmentation(eps_both).support == [1, 2, 3]  # y forced to 1
+        eps_a = Augmentation({1: 1}, s, 0)           # a=1, b=0
+        assert s.pullback_augmentation(eps_a).support == [1]           # y forced to 0
+        eps_none = Augmentation({}, s, 0)
+        assert s.pullback_augmentation(eps_none).support == []
         # Every pulled-back augmentation is a genuine augmentation of the source.
         srcset = {_aug_canon(a) for a in dga.augmentations()}
         for e in (eps_both, eps_a, eps_none):
@@ -2116,15 +2090,8 @@ class TestPullbackAugmentation:
             smap = B._simplify_survivor_map
             for aB in B.augmentations():
                 aP = B.pullback_augmentation(aB)
-                if isinstance(aP.data, list):
-                    restr = sorted(smap[g] for g in aP.data if g in smap)
-                    assert restr == sorted(aB.data)
-                else:
-                    restr = {smap[g]: v for g, v in aP.data.items()
-                             if isinstance(g, int) and g in smap and v}
-                    bnz = {g: v for g, v in aB.data.items()
-                           if isinstance(g, int) and v}
-                    assert restr == bnz
+                restr = {smap[g]: aP.data[g] for g in aP.support if g in smap}
+                assert restr == {g: aB.data[g] for g in aB.support}
 
     def test_count_relation_degree0_cancellations(self):
         """|Aug(A)| = |Aug(B)| · |ring|^k, k = #cancelled pairs whose removed
@@ -2391,7 +2358,7 @@ class TestNotImplemented:
     def test_aug_lin_hom_zlambda_raises(self):
         k = Leg(TREFOIL)
         bad_dga = DGA(k, GroundRing.ZLAMBDA)
-        augm = Augmentation([1], bad_dga)
+        augm = Augmentation({1: 1}, bad_dga)
         with pytest.raises(NotImplementedError):
             _ = augm.lin_hom
 
@@ -2573,16 +2540,6 @@ class TestVisualization:
     def test_draw_tangle_no_tangle_raises(self):
         with pytest.raises(AttributeError):
             Leg([1]).draw(method='tangle')
-
-    def test_draw_tangle_use_tangle_compat(self):
-        """use_tangle=True is still accepted as a deprecated alias."""
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
-        t = [('<', 0), ('X', 0), ('>', 0)]
-        fig = Leg(t).draw(use_tangle=True)
-        assert hasattr(fig, 'savefig')
-        plt.close(fig)
 
     def test_draw_grid_returns_figure(self):
         import matplotlib
@@ -3225,7 +3182,9 @@ def _ref_augmentations_zn(dga, grading_mod=0, lambda_values=None):
         lv = {0: n - 1}
     else:
         lv = None
-    return _ref_aug_zn(dga.differential, grading_mod, n, num_comp, lv, gr, r)
+    # Drop zero-valued generators, matching Augmentation.data's sparse format.
+    return [{k: v for k, v in a.items() if not (isinstance(k, int) and v == 0)}
+            for a in _ref_aug_zn(dga.differential, grading_mod, n, num_comp, lv, gr, r)]
 
 
 _AUG_Z2_CASES = [
@@ -3254,7 +3213,7 @@ class TestAugReferenceImpl:
 
     @pytest.mark.parametrize('name,dga', _AUG_Z2_CASES, ids=[c[0] for c in _AUG_Z2_CASES])
     def test_z2_set_matches_reference(self, name, dga):
-        prod = {frozenset(a.data) for a in dga.augmentations()}
+        prod = {frozenset(a.support) for a in dga.augmentations()}
         ref  = {frozenset(raw)   for raw in _ref_augmentations_z2(dga)}
         assert prod == ref
 
@@ -3487,7 +3446,7 @@ class TestAugReferenceBulk:
         prod = dga2.augmentations(grading_mod=gm)
         ref  = _ref_augmentations_z2(dga2, grading_mod=gm)
         assert len(prod) == len(ref)
-        assert {frozenset(a.data) for a in prod} == {frozenset(r) for r in ref}
+        assert {frozenset(a.support) for a in prod} == {frozenset(r) for r in ref}
 
     @pytest.mark.parametrize('dga2,dga3,gm', _Z3_KNOT_AUG_CASES, ids=_Z3_KNOT_AUG_IDS)
     def test_knot_z3_matches_reference(self, dga2, dga3, gm):
@@ -3503,7 +3462,7 @@ class TestAugReferenceBulk:
         prod = dga2.augmentations(grading_mod=gm)
         ref  = _ref_augmentations_z2(dga2, grading_mod=gm)
         assert len(prod) == len(ref)
-        assert {frozenset(a.data) for a in prod} == {frozenset(r) for r in ref}
+        assert {frozenset(a.support) for a in prod} == {frozenset(r) for r in ref}
 
     @pytest.mark.parametrize('dga2,dga3,gm', _Z3_LINK_AUG_CASES, ids=_Z3_LINK_AUG_IDS)
     def test_link_z3_matches_reference(self, dga2, dga3, gm):
@@ -3523,12 +3482,8 @@ def _aug_satisfies_diff(dga, aug):
     validate one_aug results on diagrams too large for augmentations() to list."""
     n = dga.ring.modulus
     data = aug.data
-    if isinstance(data, list):                       # Z/2: gens sent to 1
-        gen_val = lambda g: 1 if g in data else 0
-        lam_val = lambda c: 1
-    else:                                            # Z/p: dict incl ('lambda', c)
-        gen_val = lambda g: data.get(g, 0)
-        lam_val = lambda c: data[('lambda', c)]
+    gen_val = lambda g: data.get(g, 0)
+    lam_val = lambda c: data[('lambda', c)]
 
     def ev(letter):
         if isinstance(letter, int):
@@ -3575,16 +3530,13 @@ class TestOneAug:
         """Headline: one_aug exists iff augmentations() is nonempty, and when it
         exists it is one of them.  Both simplify modes, Z/2 and Z/3."""
         augs = dga.augmentations(grading_mod=gm)
-        is_z2 = dga.ring == GroundRing.Z2
-        canon = ({frozenset(a.data) for a in augs} if is_z2
-                 else {frozenset(a.data.items()) for a in augs})
+        canon = {frozenset(a.data.items()) for a in augs}
         for simplify in (True, False):
             dga._augmentations_cache.clear()   # force the backtracking search,
             oa = dga.one_aug(grading_mod=gm, simplify=simplify)  # not the read-back
             assert (oa is not None) == bool(augs)
             if oa is not None:
-                key = frozenset(oa.data) if is_z2 else frozenset(oa.data.items())
-                assert key in canon
+                assert frozenset(oa.data.items()) in canon
                 assert _aug_satisfies_diff(dga, oa)
 
     def test_validity_hand_case(self):
@@ -3662,7 +3614,7 @@ class TestOneAug:
                                ring=ring, rot=0, num_components=1)
             oa = dga.one_aug(simplify=False)
             assert oa is not None
-            a_val = (1 if 1 in oa.data else 0) if isinstance(oa.data, list) else oa.data[1]
+            a_val = oa.data.get(1, 0)
             assert a_val == n - 1                     # eps(a) = -1 mod n
             assert _aug_satisfies_diff(dga, oa)
 
@@ -4072,9 +4024,8 @@ class TestConstructions:
                 augs = k.dga().augmentations(grading_mod=0)
             except AugSearchLimitError:
                 continue
-            tcs_dga = two_copy_shifted(k).dga()
             for eps in augs[:10]:
-                s = split_augmentation(eps, eps, _tc_dga=tcs_dga)
+                s = split_augmentation(eps, eps, shifted=True)
                 for g, rank in eps.lin_hom.items():
                     assert s.lin_hom.get(g, 0) >= 2 * rank, \
                         f'{k.name}: two_copy_shifted split lin_hom[{g}]={s.lin_hom.get(g,0)} < 2*{rank}'
@@ -4638,9 +4589,9 @@ class TestZAugmentations:
         lo, hi = -4, 3
         augs = dga.z_augmentations(lo, hi)
         assert len(augs) == hi - lo + 1
-        seen = sorted(a.data[2] for a in augs)
+        seen = sorted(a.data.get(2, 0) for a in augs)
         assert seen == list(range(lo, hi + 1))
-        assert all(a.data[1] == 0 and a.data[('lambda', 0)] == -1 for a in augs)
+        assert all(a.data.get(1, 0) == 0 and a.data[('lambda', 0)] == -1 for a in augs)
 
     def test_matches_brute_force_reference(self):
         """d(gen3) = gen1 - gen2 forces eps(gen1) == eps(gen2); compare the
@@ -5059,4 +5010,4 @@ class TestPullbackBasepointLetters:
 
     def test_one_aug_with_simplify(self):
         d = self._dga(GroundRing.Z2)
-        assert d.one_aug(simplify=True).data == [1, 2]
+        assert d.one_aug(simplify=True).support == [1, 2]

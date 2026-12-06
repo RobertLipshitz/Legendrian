@@ -315,13 +315,6 @@ def _rref_f2(mat):
     return m, pivot_cols
 
 
-def _rank_f2(mat) -> int:
-    if not mat or not mat[0]:
-        return 0
-    _, pivots = _rref_f2(mat)
-    return len(pivots)
-
-
 def _is_prime(n: int) -> bool:
     """Return True iff n is a prime integer."""
     return n >= 2 and not any(n % k == 0 for k in range(2, int(n**0.5) + 1))
@@ -891,15 +884,6 @@ def _quotient_basis_zn(ker_vecs, im_vecs, sz, n):
     return result_vecs
 
 
-def _lin_diff_mat_f2(domain, rng, ld_out):
-    """F_2 linearized-differential matrix: domain → rng.
-
-    ld_out maps each generator index to the set of generators in its support.
-    """
-    return [[1 if rg in ld_out.get(dg, frozenset()) else 0
-             for dg in domain] for rg in rng]
-
-
 def _letter_grading(letter, gr: List[int]) -> int:
     """Grading of one word letter: gr[g-1] for a chord g, 0 for any basepoint power
     (basepoint letters have degree 0 regardless of power)."""
@@ -1450,6 +1434,9 @@ class Leg:
             self.num_cusps = max(self.braid) // 2 + 1 if self.braid else 1
         assert self.num_cusps >= 1, f"num_cusps={self.num_cusps} is invalid"
         self._dga_cache: Dict[GroundRing, DGA] = {}
+        # split_augmentation's target 2-copies, keyed by `shifted`, so that
+        # repeated calls reuse one 2-copy Leg (and hence its cached DGA).
+        self._two_copy_cache: Dict[bool, 'Leg'] = {}
         self._rulings_cache: Dict[int, List[List[int]]] = {}
         self._ruling_summary_cache: Optional[Dict[int, Dict[int, int]]] = None
         self._maslov_seeds: Optional[List[int]] = maslov
@@ -1626,38 +1613,14 @@ class Leg:
             )
 
     @staticmethod
-    def _tangle_to_braid(tangle, debug_dir: Optional[str] = None) -> Tuple[List[int], int]:
+    def _tangle_to_braid(tangle) -> Tuple[List[int], int]:
         """
         Convert a validated tangle sequence to (braid_word_1indexed, num_cusps).
         Applies LR-II commutation rules until plat form, then extracts braid word.
-
-        If debug_dir is a path, saves a tangle picture after each rule application.
         """
-        import os
         seq = list(tangle)
         num_cusps = sum(1 for op, _ in seq if op == '<')
         max_iters = max(10000, len(seq) ** 2 * 50)
-        step = 0
-
-        def _save_debug(rule_name):
-            nonlocal step
-            assert debug_dir is not None
-            import matplotlib
-            matplotlib.use('Agg')
-            import matplotlib.pyplot as plt
-            stub = object.__new__(Leg)
-            stub.tangle = seq[:]
-            fig = stub.draw(method='tangle', color=False)
-            fig.axes[0].set_title(f'Step {step}: {rule_name}\n{seq}', fontsize=7)
-            path = os.path.join(debug_dir, f'step_{step:04d}_{rule_name}.png')
-            fig.savefig(path, dpi=80, bbox_inches='tight')
-            plt.close(fig)
-            step += 1
-
-        if debug_dir:
-            os.makedirs(debug_dir, exist_ok=True)
-            _save_debug('initial')
-
         for _ in range(max_iters):
             for i in range(len(seq) - 1):
                 op_a, h_a = seq[i]
@@ -1676,7 +1639,6 @@ class Leg:
                     else:  # h >= j
                         seq[i], seq[i + 1] = ('<', j), ('X', h + 2)
                         rule = 'A_commute'
-                    if debug_dir: _save_debug(rule)
                     break
 
                 # Rule B: RC(j) · X(h) — move RC right past X (h in post-RC config)
@@ -1693,7 +1655,6 @@ class Leg:
                     else:  # h >= j
                         seq[i], seq[i + 1] = ('X', h + 2), ('>', j)
                         rule = 'B_commute'
-                    if debug_dir: _save_debug(rule)
                     break
 
                 # Rule C: RC(k) · LC(j) — move LC left past RC
@@ -1704,33 +1665,28 @@ class Leg:
                         seq[i], seq[i + 1] = ('<', j), ('>', k + 2)
                     else:
                         seq[i], seq[i + 1] = ('<', j + 2), ('>', k)
-                    if debug_dir: _save_debug('C')
                     break
 
                 # LC-LC far-commutation: LC(m)·LC(n) with n > m+1 → LC(n-2)·LC(m)
                 elif op_a == '<' and op_b == '<' and h_b > h_a + 1:
                     seq[i], seq[i + 1] = ('<', h_b - 2), ('<', h_a)
-                    if debug_dir: _save_debug('LC_LC_commute')
                     break
 
                 # Rule D: LC(k) · LC(k+1) — fix nested left cusps (R2 move)
                 elif op_a == '<' and op_b == '<' and h_b == h_a + 1:
                     k = h_a
                     seq[i:i + 2] = [('<', k), ('<', k + 2), ('X', k + 1), ('X', k)]
-                    if debug_dir: _save_debug('D_R2')
                     break
 
                 # RC-RC far-commutation: RC(n)·RC(m) with n > m+1 → RC(m)·RC(n-2)
                 elif op_a == '>' and op_b == '>' and h_a > h_b + 1:
                     seq[i], seq[i + 1] = ('>', h_b), ('>', h_a - 2)
-                    if debug_dir: _save_debug('RC_RC_commute')
                     break
 
                 # Rule F: RC(k+1) · RC(k) — fix nested right cusps (R2 move)
                 elif op_a == '>' and op_b == '>' and h_a == h_b + 1:
                     k = h_b
                     seq[i:i + 2] = [('X', k), ('X', k + 1), ('>', k), ('>', k)]
-                    if debug_dir: _save_debug('F_R2')
                     break
 
             else:
@@ -2239,12 +2195,6 @@ class Leg:
 
         return segments
 
-    def debug_tangle_to_braid(self, debug_dir: str) -> None:
-        """Save a picture after each step of the tangle→plat conversion to debug_dir."""
-        if not hasattr(self, 'tangle'):
-            raise AttributeError('No tangle stored on this Leg.')
-        Leg._tangle_to_braid(self.tangle, debug_dir=debug_dir)
-
     @staticmethod
     def _trace_grid_components(X_perm, O_perm):
         """Return list of (segs_h, segs_v) per link component for a grid diagram."""
@@ -2270,8 +2220,7 @@ class Leg:
         return components
 
     def draw(self, label_generators: bool = False,
-             method: str = 'plat', color: bool = False,
-             use_tangle: bool = False):
+             method: str = 'plat', color: bool = False):
         """
         Plot the front projection of this Leg. Returns a matplotlib Figure.
 
@@ -2288,8 +2237,6 @@ class Leg:
         color : bool
             If True, each strand/component is drawn in a distinct color.
             If False (default), everything is drawn in black.
-        use_tangle : bool
-            Deprecated. Use method='tangle' instead.
         """
         try:
             import matplotlib.pyplot as plt
@@ -2298,10 +2245,6 @@ class Leg:
             raise ImportError(
                 f"Leg.draw() requires matplotlib and numpy ({e}); "
                 'install them with `pip install "legendrian[draw]"`.') from e
-
-        # Backwards-compatibility shim
-        if use_tangle:
-            method = 'tangle'
 
         _cmap = plt.get_cmap('tab10')
         _tab_colors = [_cmap(i) for i in range(10)]
@@ -2981,13 +2924,6 @@ class DGA:
                 return result
 
             raw = aug_zn(d, modulus, lv)
-            if modulus == 2:
-                # Preserve the established Z/2 Augmentation.data format (a
-                # sorted list of generators sent to 1) rather than the general
-                # {gen: value} dict -- a public-API/format choice, independent
-                # of the (now-unified) search algorithm.
-                raw = [sorted(g for g, v in a.items() if isinstance(g, int) and v == 1)
-                       for a in raw]
             self._augmentations_cache[cache_key] = [
                 Augmentation(a, self, grading_mod) for a in raw
             ]
@@ -3063,7 +2999,7 @@ class DGA:
 
         # Ground-ring modulus and λ-value choice, matching augmentations()'s
         # default-call convention so a proven emptiness can be recorded for it.
-        n = 2 if self.ring == GroundRing.Z2 else self.ring.modulus
+        n = self.ring.modulus
         if n > 2 and self.num_components == 1:
             lv: Optional[Dict[int, int]] = {0: n - 1}  # knot default: λ -> -1 mod n
         else:
@@ -3201,12 +3137,7 @@ class DGA:
         if found is None:
             _record_empty()
             return None
-        if self.ring == GroundRing.Z2:
-            data: Any = sorted(g for g, v in found.items()
-                               if isinstance(g, int) and v % 2 == 1)
-        else:
-            data = dict(found)
-        return Augmentation(data, self, grading_mod)
+        return Augmentation(found, self, grading_mod)
 
     def _twisted_diff_f2(self, augmentation: 'Augmentation', n: int = 1) -> List[List[List[int]]]:
         """
@@ -3216,19 +3147,14 @@ class DGA:
         is sent to 1, then keeps only monomials of output word length n.
 
         n=2 gives the quadratic part, used by double_products for cup products.
-        For n=1 (the linearized differential), prefer the faster, bilinear-ready
-        ``_bilin_diff_f2(augmentation, augmentation)`` instead.
+        (The linear part, n=1, is computed for every ring by _bilin_diff_mat_zp.)
 
-        Only implemented over Z/2. For Z/n linearized homology use
-        ``_dim_homology_zn`` directly.
+        Only implemented over Z/2.
         """
         if self.ring != GroundRing.Z2:
-            raise NotImplementedError(
-                '_twisted_diff_f2 is only implemented over Z/2; '
-                'use _dim_homology_zn for Z/n linearized homology.'
-            )
+            raise NotImplementedError('_twisted_diff_f2 is only implemented over Z/2')
         d = self.differential
-        aug_set = set(augmentation.data)
+        aug_set = augmentation.support
         aug_d = []
         for poly in d:
             new_terms = []
@@ -3248,100 +3174,6 @@ class DGA:
             cnt = Counter(tuple(e) for e in new_terms)
             aug_d.append([list(k) for k, v in cnt.items() if v % 2 == 1])
         return [[m for m in poly if len(m) == n] for poly in aug_d]
-
-    def _bilin_diff_f2(self, aug0: 'Augmentation', aug1: 'Augmentation') -> List[List[List[int]]]:
-        """Degree-1 part of the bilinearized augmented differential d_{aug0,aug1},
-        over Z/2: for each chord position in a monomial, it survives iff every
-        letter to its left is sent to 1 by aug0 and every letter to its right is
-        sent to 1 by aug1. aug0=aug1 recovers _twisted_diff_f2(aug0, n=1) (only
-        the n=1 case generalizes to a bilinear pair; n=2 cup products stay
-        single-aug)."""
-        d = self.differential
-        aug0_set, aug1_set = set(aug0.data), set(aug1.data)
-        # Basepoint letters ('lambda', c, k) always evaluate to 1 (Z/2's only
-        # unit), so they trivially satisfy the "sent to 1" condition on either
-        # side without being chord generators themselves.
-        def _ok(g, s):
-            return isinstance(g, tuple) or g in s
-        result = []
-        for poly in d:
-            cnt = Counter()
-            for mono in poly:
-                for i, x in enumerate(mono):
-                    if isinstance(x, tuple):
-                        continue
-                    if all(_ok(g, aug0_set) for g in mono[:i]) and all(_ok(g, aug1_set) for g in mono[i + 1:]):
-                        cnt[x] += 1
-            result.append([[x] for x, v in cnt.items() if v % 2 == 1])
-        return result
-
-    def _diff_matrix_f2(self, which: int, ld: List) -> List[List[int]]:
-        """F_2 matrix of the linearized differential ld mapping _gens_spaces[which-1] → _gens_spaces[which]."""
-        ld_out = {i + 1: frozenset(x for m in poly for x in m) for i, poly in enumerate(ld)}
-        return _lin_diff_mat_f2(self._gens_spaces[which - 1], self._gens_spaces[which], ld_out)
-
-    def _z2_aug_dict(self, data) -> dict:
-        """Normalize a Z/2 Augmentation.data value -- a sorted list of
-        generators sent to 1 (the established public format; see
-        DGA.augmentations) -- to a {gen: value} dict, with every ('lambda', c)
-        key sent to the ring's only unit, 1 (Z/2 has no other choice). Lets
-        the general Zn(p) homology/cohomology/homotopy code (which expects
-        dict-style .get/[] access, like every other Z/n) treat Z/2 uniformly,
-        without changing Z/2's public Augmentation.data format."""
-        d = {g: 1 for g in data}
-        for c in range(self.num_components):
-            d[('lambda', c)] = 1
-        return d
-
-    def _dim_homology_zn(self, place: int, aug0: 'Augmentation', aug1: 'Augmentation') -> int:
-        """Dimension of Z/n bilinearized homology (w.r.t. the ordered pair
-        (aug0, aug1)) at grading position place (1-indexed in _gens_spaces).
-        aug0=aug1 recovers the single-augmentation linearized homology."""
-        zn_d = self.differential
-        aug0_dict = self._z2_aug_dict(aug0.data) if self.ring == GroundRing.Z2 else aug0.data
-        aug1_dict = self._z2_aug_dict(aug1.data) if self.ring == GroundRing.Z2 else aug1.data
-        n = 2 if self.ring == GroundRing.Z2 else self.ring.modulus
-        if not _is_prime(n):
-            raise NotImplementedError(
-                f'Linearized homology dimensions require a field coefficient ring; '
-                f'Z/{n} is not a field (n must be prime). '
-                f'Augmentation enumeration over Z/{n} is still supported.'
-            )
-        gs = self._gens_spaces
-
-        def rank_zn(mat):
-            return _rank_zn(mat, n)
-
-        def nullity_zn(mat, ncols):
-            if not mat:
-                return ncols  # zero map into empty space; full domain is the kernel
-            if not mat[0]:
-                return 0
-            return ncols - rank_zn(mat)
-
-        def diff_matrix_zn(which):
-            return _bilin_diff_mat_zp(gs[which - 1], gs[which], zn_d, aug0_dict, aug1_dict, n)
-
-        num = len(gs)
-        if num == 1:
-            return len(gs[0])
-        if place == 1:
-            return nullity_zn(diff_matrix_zn(1), len(gs[0]))
-        if place == num:
-            return len(gs[num - 1]) - rank_zn(diff_matrix_zn(num - 1))
-        return nullity_zn(diff_matrix_zn(place), len(gs[place - 1])) - rank_zn(diff_matrix_zn(place - 1))
-
-    def dim_homology(self, place: int, aug0: 'Augmentation',
-                      aug1: Optional['Augmentation'] = None) -> int:
-        """
-        Dimension of homology at grading position place, with respect to aug0
-        (linearized) or the ordered pair (aug0, aug1) (bilinearized) when aug1
-        is given. Same _dim_homology_zn computation for every ring, Z/2
-        included (2 is just another prime).
-        """
-        if aug1 is None:
-            aug1 = aug0
-        return self._dim_homology_zn(place, aug0, aug1)
 
     def _graded_spaces(self, grading_mod: int):
         """(spaces, grade_key): generators (1-indexed) grouped by grade, and the
@@ -3378,12 +3210,7 @@ class DGA:
         """
         spaces, grade_key = self._graded_spaces(grading_mod)
         zn_d = self.differential
-        if self.ring == GroundRing.Z2:
-            aug0_dict, aug1_dict = self._z2_aug_dict(aug0.data), self._z2_aug_dict(aug1.data)
-            p = 2
-        else:
-            aug0_dict, aug1_dict = aug0.data, aug1.data
-            p = self.ring.modulus
+        aug0_dict, aug1_dict, p = aug0.data, aug1.data, self.ring.modulus
         # rank_out[j] = rank of the differential out of grade j (into grade j-1);
         # the incoming differential of grade j is the outgoing one of grade j+1.
         rank_out = {
@@ -3611,12 +3438,7 @@ class DGA:
 
             records = []  # (M, poly_fine, rep_aug)
             for eps in self.augmentations(grading_mod=1, max_search=max_search):
-                if modulus == 2:
-                    support = list(eps.data)
-                else:
-                    support = [k for k, v in eps.data.items()
-                               if isinstance(k, int) and v % modulus != 0]
-                M = reduce(gcd, (abs(gr[g - 1]) for g in support), G)
+                M = reduce(gcd, (abs(gr[g - 1]) for g in eps.support), G)
                 # M can differ from eps.grading_mod (that's the point of this
                 # bucketing); the public lin_hom's domain check would reject
                 # that mismatch, so this must call the private helper directly.
@@ -3776,17 +3598,11 @@ class DGA:
         g0 = [i + 1 for i, x in enumerate(gr) if is_grade(x, 0)]
         g_minus1 = [i + 1 for i, x in enumerate(gr) if is_grade(x, -1)]
 
-        if self.ring == GroundRing.Z2:
-            aug0_dict, aug1_dict = self._z2_aug_dict(aug0.data), self._z2_aug_dict(aug1.data)
-            p = 2
-        else:
-            aug0_dict, aug1_dict = aug0.data, aug1.data
-            p = self.ring.modulus
-            # Basepoint agreement (Z/2's normalized dict always agrees, since
-            # every component is forced to the ring's only unit).
-            for c in range(self.num_components):
-                if aug0_dict[('lambda', c)] != aug1_dict[('lambda', c)]:
-                    return False
+        aug0_dict, aug1_dict, p = aug0.data, aug1.data, self.ring.modulus
+        # Basepoint agreement (automatic over Z/2, whose only unit is 1).
+        for c in range(self.num_components):
+            if aug0_dict[('lambda', c)] != aug1_dict[('lambda', c)]:
+                return False
 
         b = [(aug0_dict.get(j, 0) - aug1_dict.get(j, 0)) % p for j in g0]
         if not g_minus1:
@@ -4029,12 +3845,9 @@ class DGA:
                     src_data[g] = val
             return Augmentation(src_data, source, gm)
 
-        # Z/n, Z/2 included: Z/2's list-format data is normalized to a dict
-        # (basepoint letters -> 1) so that words containing basepoint letters
-        # are evaluated, not silently dropped.
-        is_z2 = self.ring == GroundRing.Z2
+        # Z/n, Z/2 included.
         n = self.ring.modulus
-        aug_dict = self._z2_aug_dict(aug.data) if is_z2 else aug.data
+        aug_dict = aug.data
         # λ-values are basepoint data, untouched by simplify -- copy them through.
         src_data = {k: v for k, v in aug_dict.items() if isinstance(k, tuple)}
         for g in range(1, len(gr) + 1):
@@ -4050,9 +3863,6 @@ class DGA:
                         term = (term * _eval_letter(letter, aug_dict, n)) % n
                     val = (val + term) % n
                 src_data[g] = val
-        if is_z2:
-            return Augmentation(sorted(g for g, v in src_data.items()
-                                       if isinstance(g, int) and v), source, gm)
         return Augmentation(src_data, source, gm)
 
     def z_augmentations(
@@ -4137,13 +3947,6 @@ class DGA:
                 f"max_search={max_search:,}. Pass max_search=None to disable."
             )
 
-        def as_dict(aug: 'Augmentation') -> dict:
-            if isinstance(aug.data, list):
-                d: dict = {g: 1 for g in aug.data}
-                d[('lambda', 0)] = 1
-                return d
-            return aug.data
-
         def crt_lift(residues: List[Tuple[int, int]]) -> Optional[int]:
             """Unique integer in [lo, lo + M) matching every (residue, prime)
             pair, or None if it falls outside [lo, hi]."""
@@ -4158,7 +3961,7 @@ class DGA:
         s_sysm = s._augmentation_system(s.differential, grading_mod, 2, None)
         found = []
         for combo in product(*aug_lists):
-            combo_d = [as_dict(a) for a in combo]
+            combo_d = [a.data for a in combo]
             data: dict = {}
             in_range = True
             for gen in range(1, n_gens + 1):
@@ -4189,9 +3992,10 @@ class Augmentation:
 
     Attributes
     ----------
-    data    augmentation data:
-              Z/2 : List[int]           generators sent to 1 (others → 0)
-              Z/p : Dict[int|tuple,int] generator → value; also ('lambda', c) → unit value
+    data    Dict: generator (1-indexed int) -> nonzero value, for every generator
+            not sent to 0, plus ('lambda', c) -> unit value for each component c
+            (over Z/2 always 1). The same format for every ring.
+    support sorted list of the generators with nonzero value
     dga     the parent DGA
 
     Properties / methods
@@ -4209,21 +4013,38 @@ class Augmentation:
                             (Z/2 only) cup-product table; see method docstring
     """
 
-    def __init__(self, data, dga: DGA, grading_mod: int = 0) -> None:
-        self.data = data
+    def __init__(self, data: Dict[Any, int], dga: DGA, grading_mod: int = 0) -> None:
+        """data: {generator: value} (zero values may be included or omitted;
+        they are dropped) plus {('lambda', c): unit} per component. Over Z/2
+        the λ entries, whose only possible value is 1, are filled in if absent.
+        Values are stored as given (not reduced mod n)."""
+        if not isinstance(data, dict):
+            raise TypeError(
+                'Augmentation data must be a dict {generator: value, '
+                "('lambda', c): unit}; got " + type(data).__name__ +
+                ' (the old Z/2 list-of-generators format is no longer accepted: '
+                'use {g: 1 for g in gens})')
+        self.data: Dict[Any, int] = {k: v for k, v in data.items()
+                                     if not (isinstance(k, int) and v == 0)}
+        if dga.ring == GroundRing.Z2:
+            for c in range(dga.num_components):
+                self.data.setdefault(('lambda', c), 1)
         self.dga = dga
         self.grading_mod = grading_mod
 
+    @property
+    def support(self) -> List[int]:
+        """Sorted list of the generators this augmentation sends to a nonzero value."""
+        return sorted(k for k in self.data if isinstance(k, int))
+
     def __repr__(self) -> str:
-        if isinstance(self.data, dict):
-            gen_data = {k: v for k, v in self.data.items() if isinstance(k, int)}
-            lam_data = {k: v for k, v in self.data.items() if isinstance(k, tuple)}
-            parts = [f'ring={self.dga.ring!r}', f'grading_mod={self.grading_mod!r}',
-                     f'gens={gen_data!r}']
-            if lam_data:
-                parts.append(f'lambdas={lam_data!r}')
-            return f'Augmentation({", ".join(parts)})'
-        return f'Augmentation({self.data!r}, ring={self.dga.ring!r}, grading_mod={self.grading_mod!r})'
+        gen_data = {k: self.data[k] for k in self.support}
+        lam_data = {k: v for k, v in self.data.items() if isinstance(k, tuple)}
+        parts = [f'ring={self.dga.ring!r}', f'grading_mod={self.grading_mod!r}',
+                 f'gens={gen_data!r}']
+        if lam_data:
+            parts.append(f'lambdas={lam_data!r}')
+        return f'Augmentation({", ".join(parts)})'
 
     @cached_property
     def lin_hom(self) -> Dict[int, int]:
@@ -4287,12 +4108,8 @@ class Augmentation:
         n_spaces = len(gs)
         result = []
 
-        if ring == GroundRing.Z2:
-            p = 2
-            self_dict, other_dict = self.dga._z2_aug_dict(self.data), self.dga._z2_aug_dict(other.data)
-        else:
-            p = ring.modulus
-            self_dict, other_dict = self.data, other.data
+        p = ring.modulus
+        self_dict, other_dict = self.data, other.data
         zn_d = self.dga.differential
         for k in range(1, n_spaces + 1):
             space = gs[k - 1]
@@ -4375,7 +4192,6 @@ class Augmentation:
                 'double_products is only implemented over Z/2'
             )
         double_diff = self.dga._twisted_diff_f2(self, 2)
-        ld = self.dga._bilin_diff_f2(self, self)
         gs = self.dga._gens_spaces
         n_spaces = len(gs)
 
@@ -4404,7 +4220,8 @@ class Augmentation:
                     [1 if i == j else 0 for j in range(n_k)] for i in range(n_k)
                 ]
             else:
-                mat_in = self.dga._diff_matrix_f2(k - 1, ld)  # gs[k-2] → space
+                mat_in = _bilin_diff_mat_zp(gs[k - 2], space, self.dga.differential,
+                                            self.data, self.data, 2)  # gs[k-2] → space
                 if mat_in and mat_in[0]:
                     n_prev = len(mat_in[0])
                     mat_in_T = [[mat_in[j][i] for j in range(n_k)]
@@ -4818,7 +4635,7 @@ def two_copy_shifted(leg: Leg) -> Leg:
 def split_augmentation(
     aug1: 'Augmentation',
     aug2: 'Augmentation',
-    _tc_dga: Optional['DGA'] = None,
+    shifted: bool = False,
 ) -> 'Augmentation':
     """
     Construct the split augmentation of two_copy(K) from two Z/2 augmentations of K.
@@ -4836,9 +4653,9 @@ def split_augmentation(
     Both augmentations must be Z/2 augmentations of the same single-component Leg,
     with the same grading_mod.
 
-    _tc_dga: advanced use only — pass two_copy_shifted(K).dga() to target the shifted
-    2-copy instead of two_copy(K).  The generator correspondence is identical since
-    both constructions use the same braid word.
+    shifted: if True, return the augmentation of two_copy_shifted(K) instead of
+    two_copy(K).  The generator correspondence is identical, since both
+    constructions use the same braid word.
     """
     if aug1.dga.ring != GroundRing.Z2 or aug2.dga.ring != GroundRing.Z2:
         raise NotImplementedError('split_augmentation is only implemented over Z/2')
@@ -4852,10 +4669,12 @@ def split_augmentation(
 
     p = K.num_cusps
     m = len(K.braid)
-    aug1_set = set(aug1.data)
-    aug2_set = set(aug2.data)
+    aug1_set = set(aug1.support)
+    aug2_set = set(aug2.support)
 
-    tc_dga = _tc_dga if _tc_dga is not None else two_copy(K).dga()
+    if shifted not in K._two_copy_cache:
+        K._two_copy_cache[shifted] = two_copy_shifted(K) if shifted else two_copy(K)
+    tc_dga = K._two_copy_cache[shifted].dga()
 
     split_gens = []
     for g in range(1, m + 1):
@@ -4872,4 +4691,4 @@ def split_augmentation(
         if k_cusp in aug2_set:
             split_gens.append(cusp_base + 2)   # comp-2 cusp copy
 
-    return Augmentation(split_gens, tc_dga, aug1.grading_mod)
+    return Augmentation({g: 1 for g in split_gens}, tc_dga, aug1.grading_mod)
