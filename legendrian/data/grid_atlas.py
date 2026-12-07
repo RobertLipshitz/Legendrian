@@ -14,22 +14,31 @@ GRID_ATLAS[name] is a list of (X_perm, O_perm) pairs, **0-indexed**.
 Rows are 0-indexed from the bottom; columns 0-indexed from the left.
 Vertical strands pass over horizontal strands at each crossing.
 The Legendrian front projection is obtained by rotating the grid 45° CCW.
+The knot is oriented with vertical segments running from X to O, as in
+Leg's grid input.
+
+Orientation: the atlas lists each representative with rotation number
+r >= 0. Nine entries of the source give r < 0 under this convention
+(K3_1, K6_2[1], K6_2[2], K6_3[0], K6_3[1], K8_20, mK8_20, K8_21[2],
+mK10_124); there X and O are swapped here. That gives the same front,
+traversed in reverse, so every grid below has the atlas's (tb, r).
 
 The source file uses 1-indexed permutations; all values here have been
 decremented by 1 to match the convention expected by Leg((X_perm, O_perm)).
 
 Naming
 ------
-K3_1   = 3_1  (right-handed trefoil, Rolfsen table)
-mK3_1  = mirror of 3_1
+K3_1   = 3_1  (left-handed trefoil, Rolfsen table)
+mK3_1  = mirror of 3_1 (right-handed trefoil)
 K4_1   = 4_1 = m(4_1)  (self-mirror; stored once under K4_1)
 K6_3   = 6_3 = m(6_3)  (self-mirror; stored once under K6_3)
 K8_19  = 8_19 (subscript becomes underscore), etc.
 K11n38 = 11n38  (Hoste-Thistlethwaite non-alternating notation)
 
-Multiple representatives are stored as a list; access via
-  Leg('K5_2.0')  →  Leg(GRID_ATLAS['K5_2'][0])
-  Leg('K5_2.1')  →  Leg(GRID_ATLAS['K5_2'][1])
+Multiple representatives are stored as a list, indexed like ATLAS:
+GRID_ATLAS['K5_2'][i] and Leg('K5_2.i') are the same Legendrian knot, but
+generally *different front diagrams* (the ATLAS braid words were chosen
+separately), so braid words, generator counts and generator numbering differ.
 
 Some entries (marked with * in the source) have representatives of
 different grid sizes within the same knot type; these are included as
@@ -39,7 +48,7 @@ separate list entries.
 GRID_ATLAS = {
     # ------------------------------------------------------------------ 3_1
     'K3_1': [
-        ([4, 0, 1, 2, 3], [1, 2, 3, 4, 0]),
+        ([1, 2, 3, 4, 0], [4, 0, 1, 2, 3]),
     ],
     'mK3_1': [
         ([4, 3, 2, 1, 0], [1, 0, 4, 3, 2]),
@@ -75,16 +84,16 @@ GRID_ATLAS = {
     # ------------------------------------------------------------------ 6_2
     'K6_2': [
         ([7, 2, 4, 5, 6, 1, 0, 3], [5, 6, 7, 0, 3, 4, 2, 1]),
-        ([7, 0, 6, 4, 1, 2, 3, 5], [1, 4, 2, 7, 3, 5, 6, 0]),
-        ([7, 6, 4, 5, 0, 1, 2, 3], [5, 0, 7, 1, 2, 3, 4, 6]),
+        ([1, 4, 2, 7, 3, 5, 6, 0], [7, 0, 6, 4, 1, 2, 3, 5]),
+        ([5, 0, 7, 1, 2, 3, 4, 6], [7, 6, 4, 5, 0, 1, 2, 3]),
     ],
     'mK6_2': [
         ([7, 6, 5, 4, 1, 0, 2, 3], [2, 0, 7, 6, 5, 3, 4, 1]),
     ],
     # ------------------------------------------------------------------ 6_3 (self-mirror)
     'K6_3': [
-        ([7, 0, 3, 5, 6, 4, 2, 1], [3, 4, 6, 7, 2, 1, 0, 5]),
-        ([7, 6, 5, 3, 4, 0, 1, 2], [5, 4, 0, 7, 1, 2, 3, 6]),
+        ([3, 4, 6, 7, 2, 1, 0, 5], [7, 0, 3, 5, 6, 4, 2, 1]),
+        ([5, 4, 0, 7, 1, 2, 3, 6], [7, 6, 5, 3, 4, 0, 1, 2]),
     ],
     # ------------------------------------------------------------------ 7_1
     'K7_1': [
@@ -165,16 +174,16 @@ GRID_ATLAS = {
     ],
     # ------------------------------------------------------------------ 8_20
     'K8_20': [
-        ([7, 1, 0, 3, 4, 6, 5, 2], [3, 6, 4, 5, 7, 2, 1, 0]),
+        ([3, 6, 4, 5, 7, 2, 1, 0], [7, 1, 0, 3, 4, 6, 5, 2]),
     ],
     'mK8_20': [
-        ([7, 5, 3, 4, 2, 6, 0, 1], [2, 0, 6, 7, 5, 1, 3, 4]),
+        ([2, 0, 6, 7, 5, 1, 3, 4], [7, 5, 3, 4, 2, 6, 0, 1]),
     ],
     # ------------------------------------------------------------------ 8_21
     'K8_21': [
         ([7, 0, 3, 5, 4, 6, 1, 2], [4, 6, 7, 1, 0, 2, 3, 5]),
         ([7, 1, 3, 5, 6, 4, 0, 2], [4, 6, 7, 0, 2, 1, 3, 5]),
-        ([7, 0, 6, 1, 3, 2, 4, 5], [1, 3, 2, 4, 7, 5, 6, 0]),
+        ([1, 3, 2, 4, 7, 5, 6, 0], [7, 0, 6, 1, 3, 2, 4, 5]),
     ],
     'mK8_21': [
         ([7, 6, 3, 5, 4, 2, 0, 1], [2, 0, 7, 1, 6, 5, 3, 4]),
@@ -249,7 +258,7 @@ GRID_ATLAS = {
         ([7, 6, 5, 4, 3, 2, 1, 0], [2, 1, 0, 7, 6, 5, 4, 3]),
     ],
     'mK10_124': [
-        ([7, 0, 1, 2, 3, 4, 5, 6], [2, 3, 4, 5, 6, 7, 0, 1]),
+        ([2, 3, 4, 5, 6, 7, 0, 1], [7, 0, 1, 2, 3, 4, 5, 6]),
     ],
     # ---------------------------------------------------------------- 10_128
     'K10_128': [

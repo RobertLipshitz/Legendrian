@@ -1,26 +1,43 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "legendrian"
-version = "0.3.0"
-description = "Legendrian knot and link invariants with an OO interface"
+dynamic = ["version"]
+description = "Legendrian link invariants in Python"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [
+    {name = "Robert Lipshitz"},
+    {name = "Lenhard Ng"},
+]
 requires-python = ">=3.10"
-dependencies = [
-    "matplotlib",
-    "numpy",
-    "scipy",
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Mathematics",
 ]
 
+[project.urls]
+Homepage = "https://github.com/RobertLipshitz/Legendrian"
+Citation = "https://doi.org/10.5281/zenodo.22262454"
+
 [project.optional-dependencies]
+draw = [
+    "matplotlib",
+]
 dev = [
     "pytest",
 ]
 
 [tool.setuptools]
-py-modules = ["legendrian"]
-packages = ["auxiliary_data"]
+packages = ["legendrian", "legendrian.data"]
+
+[tool.setuptools.dynamic]
+version = {attr = "legendrian.__version__"}
 
 [tool.setuptools.package-data]
-auxiliary_data = ["*.csv"]
+"legendrian.data" = ["*.csv"]
