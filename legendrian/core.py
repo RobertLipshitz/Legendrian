@@ -1086,14 +1086,14 @@ def _lch_coarsen(poly: Dict[int, int], m: int) -> Dict[int, int]:
 
 
 def _format_poincare(poly: Dict[int, int]) -> str:
-    """Format a Poincaré polynomial dict {degree: dim} as a string in t."""
-    if not poly:
-        return "0"
+    """Format a Poincaré polynomial dict {degree: dim} as a string in t,
+    highest degree first, e.g. {1: 1, 0: 2} -> "t + 2", {-1: 1} -> "t^-1"."""
     terms = []
-    for g in sorted(poly, reverse=True):
+    for g in sorted((g for g in poly if poly[g]), reverse=True):
         d = poly[g]
-        terms.append(f"t^{g}" if d == 1 else f"{d}*t^{g}")
-    return " + ".join(terms)
+        power = "" if g == 0 else "t" if g == 1 else f"t^{g}"
+        terms.append(str(d) if g == 0 else power if d == 1 else f"{d}{power}")
+    return " + ".join(terms) if terms else "0"
 
 
 def _format_z_group(free_rank: int, torsion: List[int]) -> str:
@@ -1474,15 +1474,21 @@ class Leg:
 
     def __repr__(self) -> str:
         if hasattr(self, 'grid'):
-            return f'Leg({self.grid!r})'
-        if hasattr(self, 'tangle'):
-            return f'Leg({self.tangle!r})'
-        m = re.match(r'^(.+)\.(\d+)$', self.name)
-        canon, idx = (m.group(1), int(m.group(2))) if m else (self.name, 0)
-        entries = ATLAS.get(canon, [])
-        if idx < len(entries) and entries[idx] == self.braid:
-            return f'Leg({self.name!r})'
-        return f'Leg({self.braid!r})'
+            arg: Any = self.grid
+        elif hasattr(self, 'tangle'):
+            arg = self.tangle
+        else:
+            arg = self.braid
+            m = re.match(r'^(.+)\.(\d+)$', self.name)
+            canon, idx = (m.group(1), int(m.group(2))) if m else (self.name, 0)
+            entries = ATLAS.get(canon, [])
+            if idx < len(entries) and entries[idx] == self.braid:
+                arg = self.name
+        # Name the seeds when the default for arg would differ (it can reverse
+        # a component).
+        if Leg(arg).maslov != self.maslov:
+            return f'Leg({arg!r}, maslov={self.maslov!r})'
+        return f'Leg({arg!r})'
 
     @staticmethod
     def _validate_grid(X_perm, O_perm) -> None:
@@ -1838,6 +1844,28 @@ class Leg:
         return comp_of, final_perm
 
     @cached_property
+    def maslov(self) -> List[int]:
+        """
+        The Maslov seeds in use, one per component, ordered as in rot: the
+        maslov constructor argument if one was given, otherwise the default
+        described in strand_potentials. Leg(input, maslov=k.maslov) has the
+        same potential, hence the same orientation and gradings, as k.
+        """
+        seeds = self._maslov_seeds
+        if seeds is None:
+            seeds = [0] * self.num_components
+            if self._grid_lower_right is not None:
+                comp_of = self._comp_and_perm[0]
+                for j in reversed(range(self.num_cusps)):   # leaves the topmost cusp's value
+                    seeds[comp_of[2 * j]] = 0 if self._grid_lower_right[j] else 1
+        if len(seeds) != self.num_components:
+            raise ValueError(
+                f'maslov must have length num_components={self.num_components}, '
+                f'got {len(seeds)}'
+            )
+        return list(seeds)
+
+    @cached_property
     def strand_potentials(self) -> List[int]:
         """
         Maslov potential on braid strands (0-indexed, length 2*num_cusps).
@@ -1861,19 +1889,7 @@ class Leg:
         """
         p = self.num_cusps
         n = 2 * p
-        seeds = self._maslov_seeds
-        if seeds is None:
-            seeds = [0] * self.num_components
-            if self._grid_lower_right is not None:
-                comp_of = self._comp_and_perm[0]
-                for j in reversed(range(p)):   # leaves the topmost cusp's value
-                    seeds[comp_of[2 * j]] = 0 if self._grid_lower_right[j] else 1
-        if len(seeds) != self.num_components:
-            raise ValueError(
-                f'maslov must have length num_components={self.num_components}, '
-                f'got {len(seeds)}'
-            )
-
+        seeds = self.maslov
         comp_of, final_perm = self._comp_and_perm
 
         # Seed each component from the topmost left cusp in that component.
@@ -2005,21 +2021,21 @@ class Leg:
 
     def dga(
         self,
-        ground_ring: Union[GroundRing, str, None] = None,
+        ring: Union[GroundRing, str, None] = None,
     ) -> 'DGA':
         """
-        Return the DGA of this Leg over ground_ring.
-        Defaults to DEFAULT_GROUND_RING (currently Z/2) when ground_ring is None.
+        Return the DGA of this Leg over ring.
+        Defaults to DEFAULT_GROUND_RING (currently Z/2) when ring is None.
         Results are cached: repeated calls with the same ring return the same object.
-        ground_ring may be a GroundRing instance or a string ('Z2', 'Zlambda', 'Z3').
+        ring may be a GroundRing instance or a string ('Z2', 'Zlambda', 'Z3').
         """
-        if ground_ring is None:
-            ground_ring = DEFAULT_GROUND_RING
-        if isinstance(ground_ring, str):
-            ground_ring = GroundRing.from_str(ground_ring)
-        if ground_ring not in self._dga_cache:
-            self._dga_cache[ground_ring] = DGA(self, ground_ring)
-        return self._dga_cache[ground_ring]
+        if ring is None:
+            ring = DEFAULT_GROUND_RING
+        if isinstance(ring, str):
+            ring = GroundRing.from_str(ring)
+        if ring not in self._dga_cache:
+            self._dga_cache[ring] = DGA(self, ring)
+        return self._dga_cache[ring]
 
     # --- Convenience delegators ---
 
@@ -2763,7 +2779,7 @@ class Leg:
         ax.set_ylim(y0, y1)
         ax.set_aspect('equal')
         ax.axis('off')
-        if plat:
+        if plat and self.name.startswith(('[', '(')):   # no name: the input's repr
             ax.set_title(f'Legendrian Knot  braid = {self.braid}', fontsize=9)
         else:
             ax.set_title(f'Legendrian Knot  {self.name}', fontsize=9)
@@ -2831,7 +2847,7 @@ class Leg:
                              f' text-anchor="middle" dominant-baseline="central"'
                              f' font-family="sans-serif">{i}</text>')
         lines.append('</svg>')
-        with open(filename, 'w') as fh:
+        with open(filename, 'w', encoding='utf-8') as fh:
             fh.write('\n'.join(lines) + '\n')
         return filename
 
@@ -4070,11 +4086,11 @@ class DGA:
 
     def aug_count(self, grading_mod: int = 0) -> float:
         """
-        Normalized graded augmentation number (Ng-Sabloff normalization).
-        |ring|^(−χ*_ρ/2) × |Aug_ρ|, where ρ = grading_mod.
+        Normalized graded augmentation number q^(−(1+χ*_ρ)/2) × |Aug_ρ|, where
+        q = |ring| and ρ = grading_mod. By [NS06] and Henry–Rutherford this is
+        the ρ-graded ruling polynomial at z = q^(1/2) − q^(−1/2).
 
-        grading_mod=0 (Z-graded): χ*_0 = Σ_{k≥0}(-1)^k a_k + Σ_{k<0}(-1)^{k+1} a_k,
-            with an additional −1 shift so the exponent is (−1−χ*_0)/2.
+        grading_mod=0 (Z-graded): χ*_0 = Σ_{k≥0}(-1)^k a_k + Σ_{k<0}(-1)^{k+1} a_k.
         grading_mod=ρ odd: χ*_ρ = Σ_{k=0}^{ρ-1} (-1)^k a_k (a_k = #generators of degree k mod ρ).
         grading_mod=ρ even, ρ>0: raises NotImplementedError (no well-defined invariant).
         Not supported for Z[λ].
@@ -4096,7 +4112,7 @@ class DGA:
         else:
             rho = grading_mod
             chi = sum(((-1) ** k) * sum(1 for g in gr if g % rho == k) for k in range(rho))
-            exp = -chi / 2
+            exp = (-1 - chi) / 2
         return (n ** int(exp)) * n_aug if exp == int(exp) else (n ** exp) * n_aug
 
     def _gen_label(self, g: int) -> str:
@@ -4978,7 +4994,7 @@ def whitehead_double(leg: Leg) -> Leg:
     if leg.num_components != 1:
         raise ValueError('whitehead_double requires a single-component knot')
     pp, dc = _cable_parts(leg)
-    return Leg([2] + pp + dc + pp, name=f'WhiteheadDouble({leg.name})')
+    return Leg([2] + pp + dc + pp, maslov=leg.maslov, name=f'WhiteheadDouble({leg.name})')
 
 
 def twisted_2cable(leg: Leg) -> Leg:
@@ -4990,28 +5006,29 @@ def twisted_2cable(leg: Leg) -> Leg:
     if leg.num_components != 1:
         raise ValueError('twisted_2cable requires a single-component knot')
     pp, dc = _cable_parts(leg)
-    return Leg(pp + [1] + dc + pp, name=f'Twisted2Cable({leg.name})')
+    return Leg(pp + [1] + dc + pp, maslov=leg.maslov, name=f'Twisted2Cable({leg.name})')
 
 
 def two_copy(leg: Leg) -> Leg:
     """
     Legendrian 2-copy (push-off) of leg.
     Returns a 2-component link consisting of leg and its Legendrian push-off,
-    with both components having the same Maslov potential (seed 0).
+    with both components having leg's Maslov potential (and so its orientation).
     Requires leg to be a single-component knot.
     The linking number between the two components equals tb(leg).
     """
     if leg.num_components != 1:
         raise ValueError('two_copy requires a single-component knot')
     pp, dc = _cable_parts(leg)
-    return Leg(pp + dc + pp, maslov=[0, 0], name=f'TwoCopy({leg.name})')
+    s = leg.maslov[0]
+    return Leg(pp + dc + pp, maslov=[s, s], name=f'TwoCopy({leg.name})')
 
 
 def two_copy_shifted(leg: Leg) -> Leg:
     """
     Legendrian 2-copy of leg with shifted Maslov potential.
-    Same as two_copy but the first component has Maslov seed 1 and the second
-    has seed 0, shifting the grading of one copy by 1. Since a Maslov potential
+    Same as two_copy but the first component's Maslov potential is leg's plus
+    1, shifting the grading of that copy by 1 and reversing it. Since a Maslov potential
     also orients a link, the two components are oriented oppositely (in
     two_copy, in parallel), so tb is 0 here against 4*tb(leg) for two_copy.
     Requires leg to be a single-component knot.
@@ -5019,7 +5036,8 @@ def two_copy_shifted(leg: Leg) -> Leg:
     if leg.num_components != 1:
         raise ValueError('two_copy_shifted requires a single-component knot')
     pp, dc = _cable_parts(leg)
-    return Leg(pp + dc + pp, maslov=[1, 0], name=f'TwoCopyShifted({leg.name})')
+    s = leg.maslov[0]
+    return Leg(pp + dc + pp, maslov=[s + 1, s], name=f'TwoCopyShifted({leg.name})')
 
 
 def split_augmentation(

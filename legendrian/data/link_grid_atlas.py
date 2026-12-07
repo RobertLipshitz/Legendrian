@@ -12,6 +12,12 @@ LINK_GRID_ATLAS[name] is a list of (X_perm, O_perm) pairs, 0-indexed.
   O_perm[j] = row of the O marker in column j
 Rows are 0-indexed from the bottom; columns 0-indexed from the left.
 Vertical strands pass over horizontal strands at each crossing.
+
+Orientation: the source's Cromwell diagrams are unoriented (it lists
+(tb1, tb2) per representative), so which corner of each diagram is an X and
+which an O was a choice made when transcribing it. Leg orients grid input from
+X/O, so the default orientation of these links is arbitrary; pass maslov to
+choose one. Per-component tb and |rot| don't depend on it.
 """
 
 LINK_GRID_ATLAS = {

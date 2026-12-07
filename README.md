@@ -39,12 +39,12 @@ Releases are tagged `vX.Y.Z`; to pin one, append `@v1.0.0` (say) to the URL. Fro
 from legendrian import Leg
 
 k = Leg([2, 2, 2])       # Legendrian right-handed trefoil, from a braid word
-k = Leg('mK3_1')         # the same knot, from the atlas
+k = Leg('mK3_1')         # the same Legendrian knot from the atlas, via a different front
 print(k.tb, k.rot)       # 1 0
 
 d = k.dga()              # DGA over Z/2 (the default ring)
 for aug in d.augmentations():
-    print(aug.lin_hom)   # {degree: dimension}, here {1: 1, 0: 2}
+    print(aug.lin_hom)   # {degree: dimension}, here {0: 2, 1: 1}
 
 eps = d.one_aug()        # a single augmentation (or None), found without enumerating
 
@@ -120,10 +120,10 @@ Leg(([0, 1, 2], [1, 2, 0]))     # 3×3 grid: once-stabilized unknot, tb = -2
   - For tangle and grid input, `self.braid` is the plat form the code produces, so the numbering refers to that diagram. `draw(label_generators=True)` shows it.
 - **Maslov potential and grading.**
   - At every cusp the upper strand's potential is one more than the lower strand's.
-  - `maslov` gives one integer per component, with components ordered by first appearance from the top. Each sets the potential of the lower strand at that component's topmost left cusp.
+  - `maslov` gives one integer per component, with components ordered by first appearance from the top of the plat front the code builds (the one `draw()` shows; for grid input this order is not visible on the grid). Each sets the potential of the lower strand at that component's topmost left cusp. `k.maslov` gives the values in use, explicit or default.
   - If `maslov` is omitted, each entry is 0 or 1. It is 0 for braid and tangle input. For grid input, it is chosen so that the orientation below is the grid's. For an atlas name, it is chosen so that the knot is oriented as in the atlas, which lists every representative with r ≥ 0.
   - A crossing's degree is the potential of the strand entering it from the upper left minus that of the strand entering from the lower left. Right cusps have degree 1.
-  - The differential has degree −1, and all homology is homological: `{1: 1, 0: 2}` means degree 1 has dimension 1 and degree 0 has dimension 2.
+  - The differential has degree −1, and all homology is homological: `{0: 2, 1: 1}` means degree 0 has dimension 2 and degree 1 has dimension 1.
 - **Orientation, tb and rot.**
   - The Maslov potential orients the knot or link: strands with even potential point right, and strands with odd potential point left.
   - Changing a component's `maslov` entry by an odd number reverses that component. An explicit `maslov` always determines the orientation, even for grid input, where it can disagree with the grid's.
@@ -163,6 +163,7 @@ Leg([1, 3], maslov=[0, 0])            # 2-component link with explicit Maslov po
 | `num_components` | Number of components |
 | `tb` | Thurston–Bennequin number (for links, see [Conventions](#conventions)) |
 | `rot` | Rotation number for the orientation given by the Maslov potential (see [Conventions](#conventions)): an `int` for a knot, a tuple with one entry per component for a link |
+| `maslov` | The Maslov seeds in use, one per component, ordered as in `rot`: the `maslov` argument, or the default (see [Conventions](#conventions)). `Leg(input, maslov=k.maslov)` has the same orientation and gradings as `k`. |
 | `strand_potentials` | Maslov potential of each braid strand (length `2 * num_cusps`) |
 | `grading` | Degrees of the generators, in generator order |
 | `dga(ring=None)` | The DGA over `ring` (default `DEFAULT_GROUND_RING`, Z/2). Cached per ring. |
@@ -213,7 +214,7 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 | `all_lin_hom(grading_mod=0, as_str=False, max_search=…)` | The distinct linearized homologies (Poincaré–Chekanov polynomials) over all augmentations (cached) |
 | `lin_hom_reps(grading_mod=0)` | `(polynomial, augmentation)` pairs, one per distinct polynomial |
 | `lin_hom_summary(format=False, max_search=…)` | All graded linearized homologies at once. Groups the augmentations by their maximal grading modulus m and returns `{m: [(polynomial, representative), …]}`, omitting polynomials that follow from a finer grading. |
-| `aug_count(grading_mod=0)` | Normalized augmentation number \|ring\|^(−χ\*/2) · \|Aug\| ([NS06]), over Z/2 and Z/p; not implemented for even `grading_mod > 0` |
+| `aug_count(grading_mod=0)` | Normalized augmentation number q^(−(1+χ\*)/2) · \|Aug\|, where q = \|ring\| and χ\* is the graded Euler characteristic of the generators (defined in the docstring). It equals the ruling polynomial at z = q^½ − q^−½ ([NS06]). Over Z/2 and Z/p; not implemented for even `grading_mod > 0` |
 | `aug_homotopic(aug0, aug1, grading_mod=0)` | Whether two augmentations are DGA homotopic ([NRSSZ20, §5.3.2]) |
 | `aug_homotopy_classes(grading_mod=0, max_search=…)` | `augmentations(grading_mod)` partitioned into homotopy classes |
 | `bilin_hom_z(aug0, aug1=None, grading_mod=0, as_str=False)` | Linearized or bilinearized homology over Z, on a Z[λ] DGA, for Z-valued augmentations you supply. Returns `{degree: (free_rank, [torsion orders])}`; for example `{0: (2, [3])}` is Z² ⊕ Z/3 (`as_str=True` gives `'Z^2 + Z/3'`). Raises `ValueError` if either argument is not an augmentation. |
@@ -221,7 +222,7 @@ d = k.dga(GroundRing.Zn(3))    # Z/3
 | `z_augmentations(lo, hi, grading_mod=0, max_search=…)` | Z-valued augmentations of a knot's Z[λ] DGA with λ ↦ −1. They are found on `simplify()`'s DGA, with values in `[lo, hi]` on its degree-0 generators, and pulled back. Augmentations of `self` that are nonzero on a cancelled generator are not among them. |
 | `simplify(verbose=False)` | A smaller DGA, stable tame isomorphic to `self`, obtained by algebraic handle cancellation. It repeatedly removes a pair (x, y) where ∂x has no constant term and y occurs in exactly one term of ∂x, with a unit coefficient. It has the same linearized homologies and normalized augmentation count. Surviving generators keep their original labels. Supported for every ring. |
 | `pullback_augmentation(aug)` | On a DGA returned by `simplify()`: the augmentation of the original DGA corresponding to `aug`. This is injective and preserves existence, but is not onto: \|Aug(source)\| = \|Aug(simplified)\| · \|ring\|^k, where each cancelled degree-0 generator whose value was a free choice contributes 1 to k. |
-| `DGA.abstract(gradings, differential, ring, rot, num_components, names=None)` | A DGA given directly by the degrees and differential of its generators, not attached to a `Leg` |
+| `DGA.abstract(gradings, differential, ring, rot, num_components, names=None)` | A DGA given directly by the degrees and differential of its generators, not attached to a `Leg`. `differential` has one `{word: coefficient}` dict per generator, as in `differential`; the constant 1 is the empty word `()`. `rot` sets which `grading_mod` values are allowed (as for a `Leg`), and `num_components` how many λ's there are; use `0` and `1` for a DGA not coming from a knot. |
 
 **Search limits.** `augmentations`, `all_lin_hom`, `lin_hom_summary`, `aug_homotopy_classes` and `z_augmentations` estimate the size of their search before starting. They raise `AugSearchLimitError` if it exceeds `max_search`.
 - The default limit is the module setting `DEFAULT_AUG_SEARCH_LIMIT` (3·10⁷), chosen so a search takes at most several minutes.
@@ -240,7 +241,7 @@ An augmentation of a `DGA`, usually obtained from `DGA.augmentations()`. It can 
 | `support` | Sorted list of the generators with nonzero value |
 | `dga`, `grading_mod` | The parent `DGA`, and the grading the augmentation respects |
 | `lin_hom` | Linearized homology `{degree: dimension}` (cached). For an ordered pair use `DGA.lin_hom(aug0, aug1)`. |
-| `format_poincare()` | `lin_hom` as a polynomial in t |
+| `format_poincare()` | `lin_hom` as a polynomial in t, e.g. `'t + 2'` |
 | `homology_basis(other=None)` | Cycles giving a basis of the homology that `lin_hom` (or `DGA.lin_hom(self, other)`) measures, as `{degree: [vector, …]}` with the same keys. A vector is a list of `(generator, coefficient)` pairs. Z/2 and Z/p. |
 | `bilin_hom_z(other=None)`, `bilin_hom_z_gens(other=None)` | Shorthands for `self.dga.bilin_hom_z(self, other, …)` and `self.dga.bilin_hom_z_gens(self, other, …)` |
 | `double_products(return_dual_basis=False)` | The product m₂ on linearized cohomology ([CEKSW11]), for Z-graded augmentations over Z/2. Returns `(table, co_basis)`, where `co_basis` is a flat list of homology cycles (as generator lists, highest degree first) and `table[j][k]` is `'.'` (zero) or the positions in `co_basis` whose dual classes sum to the product. The degree is \|m₂(α,β)\| = \|α\|+\|β\|+1. |
@@ -307,6 +308,8 @@ leg = Leg((xp2, op2))
 
 `legendrian/data/link_grid_atlas.py` gives grid diagrams for 2-component Legendrian links: 108 link types (215 representatives) through 11 crossings, from Cromwell diagrams in a table compiled by Wutichai Chongchitmate (advised by Lenhard Ng), available from [Ng's webpage](https://sites.math.duke.edu/~ng/atlas/). Names follow that table: `L2a1` is the first 2-crossing alternating 2-component link, and `m(…)` is the mirror.
 
+The table gives unoriented diagrams, with (tb₁, tb₂) for each representative; the X/O markers here were chosen when the diagrams were transcribed. So the orientation these grids give by default is arbitrary, and with it the link's tb, the signs of rot, and the gradings of the generators between the two components. Pass `maslov` to choose an orientation, as below.
+
 ```python
 from legendrian import Leg
 from legendrian.data.link_grid_atlas import LINK_GRID_ATLAS
@@ -342,10 +345,10 @@ Functions that build a new `Leg` from an existing one:
 
 | Function | Description |
 |----------|-------------|
-| `whitehead_double(leg)` | Legendrian Whitehead double of `leg` |
-| `twisted_2cable(leg)` | Legendrian twisted 2-cable of `leg` |
-| `two_copy(leg)` | Legendrian 2-copy: `leg` and its push-off, with `maslov=[0, 0]`, so the components are parallel |
-| `two_copy_shifted(leg)` | The same link with `maslov=[1, 0]`, so the components are antiparallel (this changes tb; see [Conventions](#conventions)) |
+| `whitehead_double(leg)` | Legendrian Whitehead double of `leg`, with `leg`'s `maslov` |
+| `twisted_2cable(leg)` | Legendrian twisted 2-cable of `leg`, with `leg`'s `maslov` |
+| `two_copy(leg)` | Legendrian 2-copy: `leg` and its push-off, each with `leg`'s Maslov potential (`maslov=[s, s]`, where `[s] = leg.maslov`), so the components are parallel |
+| `two_copy_shifted(leg)` | The same link with `maslov=[s + 1, s]`, so the components are antiparallel (this changes tb; see [Conventions](#conventions)) |
 | `split_augmentation(aug1, aug2, shifted=False)` | From two Z/2 augmentations of a knot K, the split augmentation of `two_copy(K)` (of `two_copy_shifted(K)` if `shifted=True`): generators of the first copy get `aug1`'s values, those of the second `aug2`'s, and mixed generators 0 |
 
 ```python
@@ -359,7 +362,7 @@ lk = two_copy(k)                # 2-component link; tb = 4·tb(k)
 k4 = Leg('K4_1')
 aug1, aug2 = k4.dga().augmentations()
 s = split_augmentation(aug1, aug2)  # augmentation of two_copy(K4_1)
-print(s.lin_hom)                    # {1: 7, -1: 5}
+print(s.lin_hom)                    # {-1: 5, 1: 7}
 ```
 
 ## Examples
@@ -376,7 +379,7 @@ print(d.check_d_squared()) # True
 augs = d.augmentations()
 print(len(augs))           # 10
 for a in augs:
-    print(a.lin_hom)       # each: {1: 1, 0: 2}
+    print(a.lin_hom)       # each: {0: 2, 1: 1}
 ```
 
 ### Figure-eight knot
@@ -434,7 +437,7 @@ from legendrian import Leg
 d = Leg('mK3_1').dga('Z3')
 e0, e1 = d.augmentations()[:2]
 
-print(d.lin_hom(e0))                       # {1: 1, 0: 2}, the same as e0.lin_hom
+print(d.lin_hom(e0))                       # {0: 2, 1: 1}, the same as e0.lin_hom
 print(d.lin_hom(e0, e1))                   # {0: 1}: off-diagonal, distinguishing e0 from e1
 print(e0.homology_basis(e1))               # {0: [[(4, 1)]]}: a cycle spanning it
 ```
@@ -535,6 +538,6 @@ This is a conversion and extension of a Mathematica notebook by Paul Melvin, Kir
 
 ## License
 
-This project is licensed under the [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html) (GPL-3.0).
+This project is licensed under the [GNU General Public License](https://www.gnu.org/licenses/gpl-3.0.html), version 3 or (at your option) any later version (GPL-3.0-or-later).
 
-You are free to use, modify, and distribute this software under the terms of the GPL v3. Any derivative work or software that incorporates this code must also be released under the GPL v3.
+You are free to use, modify, and distribute this software under the terms of the GPL. Any derivative work or software that incorporates this code must also be released under the GPL.

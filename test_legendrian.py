@@ -26,7 +26,7 @@ from legendrian import (
 from legendrian.core import (
     _rank_zn, _bilin_diff_mat_zp,
     _smith_normal_form, _int_rank, _int_kernel_basis, _int_solve_in_basis,
-    _eval_letter_z, _is_z_augmentation, _bilin_diff_mat_z, _format_z_group,
+    _eval_letter_z, _is_z_augmentation, _bilin_diff_mat_z, _format_z_group, _divisible,
 )
 from legendrian.data.grid_atlas import GRID_ATLAS, minimize_generators
 
@@ -307,9 +307,26 @@ class TestAugmentations:
 
     def test_aug_count_grading_mod_odd(self):
         d = Leg(TREFOIL).dga()
-        assert d.aug_count(grading_mod=1) == pytest.approx(20 * 2 ** (-2.5))
-        assert d.aug_count(grading_mod=3) == pytest.approx(5 * 2 ** (-0.5))
-        assert Leg(FIG_EIGHT).dga().aug_count(grading_mod=3) == pytest.approx(4 * 2 ** (-1.5))
+        assert d.aug_count(grading_mod=1) == pytest.approx(20 * 2 ** (-3))
+        assert d.aug_count(grading_mod=3) == pytest.approx(5 * 2 ** (-1))
+        assert Leg(FIG_EIGHT).dga().aug_count(grading_mod=3) == pytest.approx(4 * 2 ** (-2))
+
+    def test_aug_count_is_ruling_polynomial(self):
+        """[NS06], Henry-Rutherford: aug_count over F_q equals the ruling
+        polynomial at z = q^(1/2) - q^(-1/2), in each grading the two share."""
+        for q in (2, 3):
+            z = q ** 0.5 - q ** -0.5
+            for name, braids in ATLAS.items():
+                for b in braids:
+                    k = Leg(b)
+                    if len(k.braid) > 10:
+                        continue
+                    for gm in (0, 1, 3):
+                        if not _divisible(gm, 2 * k.rot):
+                            continue
+                        R = k.ruling_invariant(grading_mod=gm)
+                        assert k.dga(GroundRing.Zn(q)).aug_count(gm) == pytest.approx(
+                            sum(c * z ** p for p, c in R.items())), (name, q, gm)
 
     def test_aug_count_grading_mod_even_raises(self):
         d = Leg(TREFOIL).dga()
@@ -405,26 +422,26 @@ class TestLinearizedHomology:
 
     def test_format_poincare_trefoil(self):
         augm = Leg(TREFOIL).augmentations()[0]
-        assert augm.format_poincare() == 't^1 + 2*t^0'
+        assert augm.format_poincare() == 't + 2'
 
     def test_format_poincare_fig_eight(self):
         augm = Leg(FIG_EIGHT).augmentations()[0]
-        assert augm.format_poincare() == '2*t^1 + t^-1'
+        assert augm.format_poincare() == '2t + t^-1'
 
     def test_all_lin_hom_as_str_trefoil(self):
         result = Leg(TREFOIL).all_lin_hom(as_str=True)
-        assert result == ['t^1 + 2*t^0']
+        assert result == ['t + 2']
 
     def test_all_lin_hom_as_str_fig_eight(self):
         result = Leg(FIG_EIGHT).all_lin_hom(as_str=True)
-        assert result == ['2*t^1 + t^-1']
+        assert result == ['2t + t^-1']
 
     def test_all_lin_hom_as_str_returns_strings(self):
         result = Leg(TREFOIL).all_lin_hom(as_str=True)
         assert all(isinstance(s, str) for s in result)
 
     def test_all_lin_hom_as_str_m52a(self):
-        assert Leg(M52_A).all_lin_hom(as_str=True) == ['t^2 + t^1 + t^-2']
+        assert Leg(M52_A).all_lin_hom(as_str=True) == ['t^2 + t + t^-2']
 
 
 # ---------------------------------------------------------------------------
@@ -5292,6 +5309,37 @@ class TestGridOrientation:
         assert Leg('K7_1.0').rot == 1
         assert Leg(ATLAS['K7_1'][0]).rot == -1
         assert Leg('K7_1.0', maslov=[0]).rot == -1
+
+    def test_maslov_property(self):
+        xp, op = GRID_ATLAS['K3_1'][0]
+        assert Leg((xp, op)).maslov == [Leg((xp, op)).strand_potentials[1]]
+        assert Leg('K7_1.0').maslov == [1]
+        assert Leg([2, 2, 2]).maslov == [0]
+        assert Leg((xp, op), maslov=[5]).maslov == [5]
+        for g in _LGA['L6a3']:
+            L = Leg(g)
+            M = Leg(g, maslov=L.maslov)
+            assert (M.tb, M.rot, M.strand_potentials) == (L.tb, L.rot, L.strand_potentials)
+
+    def test_constructions_keep_orientation(self):
+        """The satellites are built from leg's own orientation, whatever its
+        source: an atlas name, a grid, or an explicit maslov."""
+        for k in (Leg('K7_1.0'), Leg('K7_1.0', maslov=[0]), Leg(GRID_ATLAS['K3_1'][0]),
+                  Leg(GRID_ATLAS['K3_1'][0], maslov=[0]), Leg('mK5_2.0', maslov=[3])):
+            r = k.rot
+            assert two_copy(k).rot == (r, r)
+            assert two_copy_shifted(k).rot == (-r, r)
+            assert twisted_2cable(k).rot == 2 * r
+            assert whitehead_double(k).maslov == k.maslov
+
+    def test_repr_round_trips_orientation(self):
+        xp, op = GRID_ATLAS['K3_1'][0]
+        for k in (Leg('K7_1.0'), Leg('K7_1.0', maslov=[0]), Leg(ATLAS['K7_1'][0], name='K7_1.0'),
+                  Leg((xp, op)), Leg((xp, op), maslov=[0]), Leg(_LGA['L6a3'][0], maslov=[0, 1]),
+                  Leg([('<', 0), ('<', 0), ('X', 1), ('>', 0), ('>', 0)], maslov=[1])):
+            k2 = eval(repr(k))
+            assert (k2.braid, k2.maslov, k2.rot) == (k.braid, k.maslov, k.rot), repr(k)
+        assert repr(Leg('K7_1.0')) == "Leg('K7_1.0')"
 
     def test_braid_and_tangle_default_seed_is_zero(self):
         for k in (Leg('K3_1'), Leg([('<', 0), ('<', 0), ('X', 1), ('>', 0), ('>', 0)])):
