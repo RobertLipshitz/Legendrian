@@ -96,6 +96,9 @@ The tangle is stored as `self.tangle`.
 **Grid diagram**: a 2-tuple of permutations `(X_perm, O_perm)`. `X_perm[j]` and `O_perm[j]` are the rows of the X and O markers in column `j`.
 - Vertical strands pass **over** horizontal strands.
 - The front is obtained by rotating the grid **45° counter-clockwise**, so horizontal segments become arcs of slope +1 and vertical segments arcs of slope −1. Markers become cusps, or smooth points where the slope changes sign.
+- The knot is oriented with vertical segments running from X to O and horizontal segments from O to X.
+
+These are the conventions of [NT09]; the orientation is also that of [MOST07] and [OST08]. Note that [OST08] obtains a Legendrian from a grid differently (rotating clockwise, which gives a front for the mirror), so the same grid gives a different Legendrian there.
 
 The code turns the grid into a tangle and then into plat form; `self.grid` and `self.tangle` are both stored.
 
@@ -115,13 +118,16 @@ Leg(([0, 1, 2], [1, 2, 0]))     # 3×3 grid: once-stabilized unknot, tb = -2
   - For tangle and grid input, `self.braid` is the plat form the code produces, so the numbering refers to that diagram. `draw(label_generators=True)` shows it.
 - **Maslov potential and grading.**
   - At every cusp the upper strand's potential is one more than the lower strand's.
-  - `maslov` gives one integer per component, with components ordered by first appearance from the top. Each sets the potential of the lower strand at that component's topmost left cusp; the default is 0.
+  - `maslov` gives one integer per component, with components ordered by first appearance from the top. Each sets the potential of the lower strand at that component's topmost left cusp.
+  - If `maslov` is omitted, each entry is 0, except for grid input: there each entry is 0 or 1, chosen so that the orientation below is the grid's.
   - A crossing's degree is the potential of the strand entering it from the upper left minus that of the strand entering from the lower left. Right cusps have degree 1.
   - The differential has degree −1, and all homology is homological: `{1: 1, 0: 2}` means degree 1 has dimension 1 and degree 0 has dimension 2.
 - **Orientation, tb and rot.**
-  - The Maslov potential orients a link: strands whose potentials have the same parity point the same way. This is determined up to reversing all components at once, which changes nothing here.
-  - `tb` is the writhe minus the number of right cusps, for this orientation. Changing one component's `maslov` entry by an odd number reverses that component and changes the signs of its linking numbers: tb(L) = Σ tb(Lᵢ) + 2 Σ_{i<j} lk(Lᵢ, Lⱼ).
-  - `rot` is reported up to sign, as a non-negative integer per component.
+  - The Maslov potential orients the knot or link: strands with even potential point right, and strands with odd potential point left.
+  - Changing a component's `maslov` entry by an odd number reverses that component. An explicit `maslov` always determines the orientation, even for grid input, where it can disagree with the grid's.
+  - `tb` is the writhe minus the number of right cusps. For a link it depends on the relative orientation of the components: tb(L) = Σ tb(Lᵢ) + 2 Σ_{i<j} lk(Lᵢ, Lⱼ).
+  - `rot` is ½(#down cusps − #up cusps) for this orientation, as in [OST08], with one entry per component for a link. Reversing a component negates its entry.
+  - The basepoint convention below agrees with this orientation: λ_c appears at a cusp traversed downward, as in [NRSSZ20].
 - **Words.**
   - Words are in the standard order of [Ch02], [BC14] and [NRSSZ20]. The product is concatenation, and the Leibniz rule is ∂(xy) = (∂x)y + (−1)^|x| x(∂y), so a differential from those papers can be compared with `differential`, or passed to `DGA.abstract`, as written.
   - A letter is a generator (an `int`) or a basepoint power `('lambda', c, k)`, meaning λ_c^k, where `c` is the 0-indexed component. `print_differential` shows λ_{c+1}.
@@ -154,7 +160,7 @@ Leg([1, 3], maslov=[0, 0])            # 2-component link with explicit Maslov po
 |--------|-------------|
 | `num_components` | Number of components |
 | `tb` | Thurston–Bennequin number (for links, see [Conventions](#conventions)) |
-| `rot` | Rotation number up to sign: an `int` for a knot, a tuple with one entry per component for a link |
+| `rot` | Rotation number for the orientation given by the Maslov potential (see [Conventions](#conventions)): an `int` for a knot, a tuple with one entry per component for a link |
 | `strand_potentials` | Maslov potential of each braid strand (length `2 * num_cusps`) |
 | `grading` | Degrees of the generators, in generator order |
 | `dga(ring=None)` | The DGA over `ring` (default `DEFAULT_GROUND_RING`, Z/2). Cached per ring. |
@@ -517,8 +523,11 @@ This is a conversion and extension of a Mathematica notebook by Paul Melvin, Kir
 - [Fu03] D. Fuchs, "Chekanov–Eliashberg invariant of Legendrian knots: existence of augmentations," *J. Geom. Phys.* **47** (2003), no. 1, 43–65.
 - [LN25] R. Lipshitz and L. Ng, "Torsion in linearized contact homology for Legendrian knots," *Michigan Math. J.*, advance publication (2025). [DOI:10.1307/mmj/20236467](https://doi.org/10.1307/mmj/20236467)
 - [Ng03] L. Ng, "Computable Legendrian invariants," *Topology* **42** (2003), no. 1, 55–82.
+- [MOST07] C. Manolescu, P. Ozsváth, Z. Szabó, and D. Thurston, "On combinatorial link Floer homology," *Geom. Topol.* **11** (2007), 2339–2412. [arXiv:math/0610559](https://arxiv.org/abs/math/0610559)
+- [NT09] L. Ng and D. Thurston, "Grid diagrams, braids, and contact geometry," *Proceedings of Gökova Geometry-Topology Conference 2008* (2009), 120–136. [arXiv:0812.3665](https://arxiv.org/abs/0812.3665)
 - [NRSSZ20] L. Ng, D. Rutherford, V. Shende, S. Sivek, and E. Zaslow, "Augmentations are sheaves," *Geom. Topol.* **24** (2020), no. 5, 2149–2286. [DOI:10.2140/gt.2020.24.2149](https://doi.org/10.2140/gt.2020.24.2149)
 - [NS06] L. L. Ng and J. M. Sabloff, "The correspondence between augmentations and rulings for Legendrian knots," *Pacific J. Math.* **224** (2006), no. 1, 141–150. [DOI:10.2140/pjm.2006.224.141](https://doi.org/10.2140/pjm.2006.224.141)
+- [OST08] P. Ozsváth, Z. Szabó, and D. Thurston, "Legendrian knots, transverse knots and combinatorial Floer homology," *Geom. Topol.* **12** (2008), 941–980. [arXiv:math/0611841](https://arxiv.org/abs/math/0611841)
 
 ## License
 

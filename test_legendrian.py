@@ -2691,7 +2691,8 @@ class TestGridInput:
         assert Leg(_UNKNOT_GRID_3x3).tb == -2
 
     def test_3x3_unknot_rot(self):
-        assert Leg(_UNKNOT_GRID_3x3).rot == 1
+        """Oriented as in [OST08] (vertical X -> O): one up cusp more than down."""
+        assert Leg(_UNKNOT_GRID_3x3).rot == -1
 
     # --- storage ---
 
@@ -3949,7 +3950,9 @@ def test_petkova_layer1_by_id_roundtrip():
 
 @_petkova_skip
 def test_petkova_to_leg_grid():
-    # Verify tb and |rot| match the CSV metadata for every _PETKOVA_STRIDE-th entry.
+    # Verify tb and rot match the CSV metadata for every _PETKOVA_STRIDE-th entry.
+    # The CSV's r has the opposite sign to ours, uniformly (all 1498 layer-1
+    # entries with r != 0).
     failures = []
     for idx, e in enumerate(_petkova_layer1()):
         if idx % _PETKOVA_STRIDE != 0:
@@ -3958,8 +3961,8 @@ def test_petkova_to_leg_grid():
         leg = Leg((list(x), list(o)))
         if leg.tb != e.tb:
             failures.append(f'{e.grid_id}: tb {leg.tb} != {e.tb}')
-        if abs(leg.rot) != abs(e.r):
-            failures.append(f'{e.grid_id}: |rot| {abs(leg.rot)} != {abs(e.r)}')
+        if leg.rot != -e.r:
+            failures.append(f'{e.grid_id}: rot {leg.rot} != -{e.r}')
     assert not failures, '\n'.join(failures)
 
 
@@ -4021,7 +4024,8 @@ class TestConstructions:
     def test_atlas_two_copy_shifted_tb_rot(self):
         for k in _all_atlas_knots():
             assert two_copy_shifted(k).tb == 0, k.name
-            assert two_copy_shifted(k).rot == (k.rot, k.rot), k.name
+            # maslov=[1, 0]: the first component is reversed
+            assert two_copy_shifted(k).rot == (-k.rot, k.rot), k.name
 
     def test_atlas_two_copy_rot_zero_for_rot0_knots(self):
         for k in _all_atlas_knots():
@@ -5175,3 +5179,77 @@ class TestPackage:
             assert split_augmentation(a1, a2).dga.ring == GroundRing.Z2
         finally:
             legendrian.DEFAULT_GROUND_RING = saved
+
+
+def _grid_rot(xp, op):
+    """Rotation number of a grid's Legendrian, counted directly on the grid
+    (independently of Leg): orient vertical segments X -> O and horizontal
+    O -> X ([OST08]); r = (D - U)/2. A marker is a left cusp when the other
+    marker in its row is to the right and the one in its column below (its
+    horizontal branch is then the upper one), a right cusp when they are left
+    and above (horizontal branch lower). The knot arrives at an X horizontally
+    and at an O vertically, and a cusp is down when it arrives on the upper
+    branch."""
+    n = len(xp)
+    x_col = {xp[j]: j for j in range(n)}
+    o_col = {op[j]: j for j in range(n)}
+    d_minus_u = 0
+    for j in range(n):
+        for r, is_x in ((xp[j], True), (op[j], False)):
+            oc = o_col[r] if is_x else x_col[r]
+            orow = op[j] if is_x else xp[j]
+            if oc > j and orow < r:
+                d_minus_u += 1 if is_x else -1
+            elif oc < j and orow > r:
+                d_minus_u += -1 if is_x else 1
+    return d_minus_u // 2
+
+
+class TestGridOrientation:
+    """Grid input is oriented as in [MOST07], [OST08], [NT09] (vertical segments
+    X -> O) through the default Maslov potential; an explicit maslov wins."""
+
+    @staticmethod
+    def _lambda_inverted(d):
+        inv = lambda w: tuple(('lambda', l[1], -l[2]) if isinstance(l, tuple) else l
+                              for l in w)
+        return [{inv(w): c for w, c in poly.items()} for poly in d]
+
+    def test_rot_matches_direct_grid_count(self):
+        for name, grids in GRID_ATLAS.items():
+            for xp, op in grids:
+                assert Leg((xp, op)).rot == _grid_rot(xp, op), name
+
+    def test_every_left_cusp_matches_potential_parity(self):
+        """The orientation tracked through tangle-to-plat agrees, at every left
+        cusp, with the Maslov potential (even = rightward on the lower branch)."""
+        for atlas in (GRID_ATLAS, _LGA):
+            for name, grids in atlas.items():
+                for g in grids:
+                    L = Leg(g)
+                    mu = L.strand_potentials
+                    assert all((mu[2 * j + 1] % 2 == 0) == right
+                               for j, right in enumerate(L._grid_lower_right)), name
+
+    def test_swapping_x_and_o_reverses(self):
+        """Swapping X and O gives the same front, reversed: rot changes sign and
+        the Z[lambda] differential has lambda inverted."""
+        for name in ('mK3_1', 'K3_1', 'mK5_2', 'K6_2'):
+            for xp, op in GRID_ATLAS[name]:
+                L, M = Leg((xp, op)), Leg((op, xp))
+                assert M.rot == -L.rot
+                assert (M.dga('Zlambda').differential
+                        == self._lambda_inverted(L.dga('Zlambda').differential))
+
+    def test_explicit_maslov_wins(self):
+        xp, op = GRID_ATLAS['K3_1'][0]
+        L = Leg((xp, op))
+        seed = L.strand_potentials[1]          # lower strand of left cusp 0
+        assert seed in (0, 1)
+        assert Leg((xp, op), maslov=[seed]).rot == L.rot
+        assert Leg((xp, op), maslov=[1 - seed]).rot == -L.rot
+        assert Leg((xp, op), maslov=[seed + 2]).rot == L.rot
+
+    def test_braid_and_tangle_default_seed_is_zero(self):
+        for k in (Leg('K3_1'), Leg([('<', 0), ('<', 0), ('X', 1), ('>', 0), ('>', 0)])):
+            assert k.strand_potentials[1] == 0

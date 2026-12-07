@@ -71,7 +71,10 @@ of the O marker in column j.  Rows are 0-indexed from the bottom; columns are
 0-indexed from the left.  Vertical strands pass over horizontal strands.  The
 Legendrian front projection is obtained by rotating the grid 45° counter-
 clockwise, which maps horizontal segments to slope +1 and vertical segments to
-slope -1.  The algorithm detects left cusps, right cusps, crossings, and kinks
+slope -1.  The knot is oriented with vertical segments running from X to O and
+horizontal ones from O to X, as in [MOST07], [OST08] and [NT09]; when maslov
+is omitted, the Maslov potential is chosen to match (see strand_potentials).
+The algorithm detects left cusps, right cusps, crossings, and kinks
 (transitions between horizontal and vertical strands), produces a tangle
 sequence, and converts it to plat form via Legendrian Reidemeister moves.
 
@@ -1048,9 +1051,9 @@ def _divisible(a: int, b: int) -> bool:
 
 def _check_grading_domain(rot: Union[int, Tuple[int, ...]], grading_mod: int) -> None:
     """Raise ValueError unless grading_mod is a valid grading modulus for a
-    diagram with rotation number(s) rot: a non-negative int with
-    grading_mod | 2*rot_c for every component c (so grading_mod=0, the
-    Z-graded case, needs every rot_c = 0)."""
+    diagram with rotation number(s) rot: grading_mod must be a non-negative
+    int dividing 2*rot_c for every component c (so grading_mod=0, the
+    Z-graded case, needs every rot_c = 0). The sign of rot_c doesn't matter."""
     if isinstance(grading_mod, bool) or not isinstance(grading_mod, int) or grading_mod < 0:
         raise ValueError(f'grading_mod must be a non-negative int, got {grading_mod!r}')
     rots = rot if isinstance(rot, tuple) else (rot,)
@@ -1349,7 +1352,9 @@ class Leg:
     tb                 int   (Thurston-Bennequin number; for a link, of the
                        orientation given by the Maslov potential: strands whose
                        potentials have the same parity point the same way)
-    rot                int for knots; Tuple[int,...] for links (one per component)
+    rot                int for knots; Tuple[int,...] for links (one per component),
+                       for the orientation given by the Maslov potential
+                       (even potential points right)
     ruling_invariant(grading_mod=0)  Dict[int, int]  (ruling polynomial in z;
                        works for links when maslov is specified)
 
@@ -1392,17 +1397,20 @@ class Leg:
             X_perm = list(cast(Iterable[int], input[0]))
             O_perm = list(cast(Iterable[int], input[1]))
             Leg._validate_grid(X_perm, O_perm)
-            _tangle = Leg._grid_to_tangle(X_perm, O_perm)
+            _tangle, _lower_right = Leg._grid_to_tangle(X_perm, O_perm)
             Leg._validate_tangle(_tangle)
-            _braid, _ncusps = Leg._tangle_to_braid(_tangle)
+            _braid, _ncusps, _plat_lower_right = Leg._tangle_to_braid(_tangle, _lower_right)
             self.grid: Tuple[List[int], List[int]] = (X_perm, O_perm)
             self.tangle: List[tuple] = _tangle
             self.braid: List[int] = _braid
             self.num_cusps: int = _ncusps
             self.name: str = name if name is not None else repr(input)
+            # Orientation from the grid: for each left cusp of the plat, whether
+            # the knot runs rightward along its lower branch (see strand_potentials).
+            self._grid_lower_right: Optional[List[bool]] = _plat_lower_right
         elif _is_tangle:
             Leg._validate_tangle(input)
-            _braid, _ncusps = Leg._tangle_to_braid(input)
+            _braid, _ncusps, _ = Leg._tangle_to_braid(input)
             self.tangle = cast(List[tuple], list(input))
             self.braid = _braid
             self.num_cusps = _ncusps
@@ -1457,6 +1465,8 @@ class Leg:
         self._rulings_cache: Dict[int, List[List[int]]] = {}
         self._ruling_summary_cache: Optional[Dict[int, Dict[int, int]]] = None
         self._maslov_seeds: Optional[List[int]] = maslov
+        if not _is_grid:
+            self._grid_lower_right = None
 
     def __repr__(self) -> str:
         if hasattr(self, 'grid'):
@@ -1484,9 +1494,12 @@ class Leg:
             raise ValueError('X and O markers cannot occupy the same cell')
 
     @staticmethod
-    def _grid_to_tangle(X_perm, O_perm) -> List[tuple]:
+    def _grid_to_tangle(X_perm, O_perm) -> Tuple[List[tuple], List[bool]]:
         """
-        Convert a grid diagram (two permutations, row 0 at bottom) to a tangle sequence.
+        Convert a grid diagram (two permutations, row 0 at bottom) to a tangle
+        sequence. Returns (tangle, lower_right): lower_right has one entry per
+        left cusp, in tangle order, saying whether the knot runs rightward
+        along that cusp's lower branch.
 
         X_perm[j] = row of the X marker in column j.
         O_perm[j] = row of the O marker in column j.
@@ -1497,6 +1510,11 @@ class Leg:
         either a left cusp, a right cusp, or a kink (slope change with no new_x extremum).
         Each interior cell whose row lies strictly between the two markers in its column
         and whose column lies within its row's horizontal span is a crossing.
+
+        The grid is oriented as in [MOST07], [OST08] and [NT09]: vertical
+        segments run from X to O, horizontal ones from O to X. A left cusp's
+        lower branch is its vertical segment, so the knot leaves the cusp
+        rightward along it exactly when the cusp's marker is an X.
         """
         n = len(X_perm)
 
@@ -1557,11 +1575,13 @@ class Leg:
             raise AssertionError(f'strand {label} missing from active set')
 
         tangle: List[tuple] = []
+        lower_right: List[bool] = []
 
         for nx, nz, etype, j, r in events:
             if etype == 'LC':
                 h = height_above(nx, nz)
                 tangle.append(('<', h))
+                lower_right.append(X_perm[j] == r)
                 # horizontal (above, slope+1) then vertical (below, slope−1)
                 active.append([2 * r, +1, ('H', r)])
                 active.append([2 * j, -1, ('V', j)])
@@ -1584,7 +1604,7 @@ class Leg:
                 h = height_above(nx, nz)
                 tangle.append(('X', h))
 
-        return tangle
+        return tangle, lower_right
 
     @staticmethod
     def _validate_tangle(tangle) -> None:
@@ -1630,13 +1650,23 @@ class Leg:
             )
 
     @staticmethod
-    def _tangle_to_braid(tangle) -> Tuple[List[int], int]:
+    def _tangle_to_braid(tangle, lc_tags: Optional[List[Any]] = None
+                         ) -> Tuple[List[int], int, List[Any]]:
         """
-        Convert a validated tangle sequence to (braid_word_1indexed, num_cusps).
-        Applies LR-II commutation rules until plat form, then extracts braid word.
+        Convert a validated tangle sequence to (braid_word_1indexed, num_cusps,
+        plat_tags). Applies LR-II commutation rules until plat form, then
+        extracts the braid word.
+
+        lc_tags, if given, has one entry per left cusp of the tangle, in order.
+        The rules move left cusps and add crossings next to them, but never
+        swap a cusp's two branches, so each tag stays with its cusp;
+        plat_tags[j] is the tag of left cusp j of the plat (strands 2j, 2j+1),
+        or None when lc_tags is None.
         """
-        seq = list(tangle)
-        num_cusps = sum(1 for op, _ in seq if op == '<')
+        tags = iter(lc_tags) if lc_tags is not None else None
+        seq = [(op, h, next(tags) if tags is not None and op == '<' else None)
+               for op, h in tangle]
+        num_cusps = sum(1 for op, _, _ in seq if op == '<')
         max_iters = max(10000, len(seq) ** 2 * 50)
         # Each pass applies the leftmost applicable rule. A rule rewrites only
         # positions >= i, so the pairs ending before i are unchanged and still
@@ -1646,21 +1676,22 @@ class Leg:
         for _ in range(max_iters):
             for i in range(start, len(seq) - 1):
                 start = max(i - 1, 0)
-                op_a, h_a = seq[i]
-                op_b, h_b = seq[i + 1]
+                op_a, h_a, t_a = seq[i]
+                op_b, h_b, t_b = seq[i + 1]
 
                 # Rule A: X(h) · LC(j) — move LC left past X
                 if op_a == 'X' and op_b == '<':
                     h, j = h_a, h_b
                     if h <= j - 2:
-                        seq[i], seq[i + 1] = ('<', j), ('X', h)
+                        seq[i], seq[i + 1] = ('<', j, t_b), ('X', h, None)
                         rule = 'A_commute'
                     elif h == j - 1:
                         # LR-II: cusp rises by 1, two extra crossings in post-LC config
-                        seq[i:i + 2] = [('<', j - 1), ('X', j + 1), ('X', j), ('X', j - 1)]
+                        seq[i:i + 2] = [('<', j - 1, t_b), ('X', j + 1, None),
+                                        ('X', j, None), ('X', j - 1, None)]
                         rule = 'A_LR2'
                     else:  # h >= j
-                        seq[i], seq[i + 1] = ('<', j), ('X', h + 2)
+                        seq[i], seq[i + 1] = ('<', j, t_b), ('X', h + 2, None)
                         rule = 'A_commute'
                     break
 
@@ -1670,13 +1701,14 @@ class Leg:
                     if h == j - 1:
                         # LR-II: h+1 == j is a removed position, so strands are
                         # non-adjacent in pre-RC config; RC falls by 1
-                        seq[i:i + 2] = [('X', j + 1), ('X', j), ('X', j - 1), ('>', j + 1)]
+                        seq[i:i + 2] = [('X', j + 1, None), ('X', j, None),
+                                        ('X', j - 1, None), ('>', j + 1, None)]
                         rule = 'B_LR2'
                     elif h < j:
-                        seq[i], seq[i + 1] = ('X', h), ('>', j)
+                        seq[i], seq[i + 1] = ('X', h, None), ('>', j, None)
                         rule = 'B_commute'
                     else:  # h >= j
-                        seq[i], seq[i + 1] = ('X', h + 2), ('>', j)
+                        seq[i], seq[i + 1] = ('X', h + 2, None), ('>', j, None)
                         rule = 'B_commute'
                     break
 
@@ -1685,31 +1717,35 @@ class Leg:
                     k, j = h_a, h_b
                     # j < k means LC is above RC (j = k-1 is an edge case, treated as j < k)
                     if j < k:
-                        seq[i], seq[i + 1] = ('<', j), ('>', k + 2)
+                        seq[i], seq[i + 1] = ('<', j, t_b), ('>', k + 2, None)
                     else:
-                        seq[i], seq[i + 1] = ('<', j + 2), ('>', k)
+                        seq[i], seq[i + 1] = ('<', j + 2, t_b), ('>', k, None)
                     break
 
                 # LC-LC far-commutation: LC(m)·LC(n) with n > m+1 → LC(n-2)·LC(m)
                 elif op_a == '<' and op_b == '<' and h_b > h_a + 1:
-                    seq[i], seq[i + 1] = ('<', h_b - 2), ('<', h_a)
+                    seq[i], seq[i + 1] = ('<', h_b - 2, t_b), ('<', h_a, t_a)
                     break
 
                 # Rule D: LC(k) · LC(k+1) — fix nested left cusps (R2 move)
                 elif op_a == '<' and op_b == '<' and h_b == h_a + 1:
                     k = h_a
-                    seq[i:i + 2] = [('<', k), ('<', k + 2), ('X', k + 1), ('X', k)]
+                    # The inner cusp (second) comes out first, at height k;
+                    # the outer one (first) at k + 2.
+                    seq[i:i + 2] = [('<', k, t_b), ('<', k + 2, t_a),
+                                    ('X', k + 1, None), ('X', k, None)]
                     break
 
                 # RC-RC far-commutation: RC(n)·RC(m) with n > m+1 → RC(m)·RC(n-2)
                 elif op_a == '>' and op_b == '>' and h_a > h_b + 1:
-                    seq[i], seq[i + 1] = ('>', h_b), ('>', h_a - 2)
+                    seq[i], seq[i + 1] = ('>', h_b, None), ('>', h_a - 2, None)
                     break
 
                 # Rule F: RC(k+1) · RC(k) — fix nested right cusps (R2 move)
                 elif op_a == '>' and op_b == '>' and h_a == h_b + 1:
                     k = h_b
-                    seq[i:i + 2] = [('X', k), ('X', k + 1), ('>', k), ('>', k)]
+                    seq[i:i + 2] = [('X', k, None), ('X', k + 1, None),
+                                    ('>', k, None), ('>', k, None)]
                     break
 
             else:
@@ -1723,7 +1759,7 @@ class Leg:
         # Verify the result is valid plat form
         seen_x = False
         seen_rc = False
-        for op, h in seq:
+        for op, h, _ in seq:
             if op == '<':
                 if seen_x or seen_rc:
                     raise AssertionError(f'LC after X or RC in plat-form output: {seq}')
@@ -1738,8 +1774,15 @@ class Leg:
                     raise AssertionError(f'RC at odd height {h} in plat-form output: {seq}')
                 seen_rc = True
 
-        braid = [h + 1 for op, h in seq if op == 'X']
-        return braid, num_cusps
+        braid = [h + 1 for op, h, _ in seq if op == 'X']
+        # Left cusps come first, at even heights, so each cusp ends up on an
+        # adjacent pair of strands: insert them in order to find which.
+        slots: List[Any] = []
+        for op, h, t in seq:
+            if op == '<':
+                slots[h:h] = [t, t]
+        plat_tags = [slots[2 * j + 1] for j in range(num_cusps)]
+        return braid, num_cusps, plat_tags
 
     # --- Classical invariants ---
 
@@ -1801,14 +1844,25 @@ class Leg:
         final_perm[2j+1] (lower).  At every cusp: μ[upper] = μ[lower] + 1.
 
         Seeds (one integer per component, ordered by first appearance from the
-        top of the diagram) are taken from the maslov constructor argument; if
-        omitted, all seeds default to 0.  The seed for component i is the
-        Maslov potential of the lower strand of the topmost left cusp in that
-        component.
+        top of the diagram) are taken from the maslov constructor argument.
+        The seed for component i is the Maslov potential of the lower strand
+        of the topmost left cusp in that component.
+
+        The potential also orients the link: a strand with even potential
+        points right, one with odd potential left. When maslov is omitted, each
+        seed is 0, except for grid input, where it is 0 or 1 so that this
+        orientation is the grid's (vertical segments from X to O). An explicit
+        maslov always wins over the grid's orientation.
         """
         p = self.num_cusps
         n = 2 * p
-        seeds = self._maslov_seeds if self._maslov_seeds is not None else [0] * self.num_components
+        seeds = self._maslov_seeds
+        if seeds is None:
+            seeds = [0] * self.num_components
+            if self._grid_lower_right is not None:
+                comp_of = self._comp_and_perm[0]
+                for j in reversed(range(p)):   # leaves the topmost cusp's value
+                    seeds[comp_of[2 * j]] = 0 if self._grid_lower_right[j] else 1
         if len(seeds) != self.num_components:
             raise ValueError(
                 f'maslov must have length num_components={self.num_components}, '
@@ -1871,36 +1925,29 @@ class Leg:
     @cached_property
     def rot(self) -> Union[int, Tuple[int, ...]]:
         """
-        Rotation number.
+        Rotation number, r = (D - U)/2 with D and U the numbers of down and up
+        cusps [OST08, (3)], for the orientation given by the Maslov potential:
+        strands with even potential point right (see strand_potentials).
 
         For a knot (num_components == 1): returns an int.
         For a link: returns a tuple of ints, one per component, in the same
         order as the maslov seeds (components ordered by first appearance from
         the top of the front diagram).
-
-        Each value is non-negative (the sign depends on an orientation choice
-        that is not fixed by the plat-form data).
         """
-        # Each component is a single cycle of strands joined by cusp edges (every
-        # strand meets exactly one left cusp and one right cusp).  At every cusp the
-        # expected potential difference is +1 (μ[upper] = μ[lower] + 1).
-        # strand_potentials seeds one strand per component and propagates this
-        # constraint around the cycle, so all edges except the one that closes the
-        # cycle are consistent; the entire rotation defect lands on that closing edge,
-        # which may be a left OR a right cusp depending on propagation order.  Summing
-        # the defect over all cusps (left and right) therefore captures it in every
-        # case; the component's rotation number is half the total defect.
+        # A cusp is traversed downward when the knot arrives on its upper branch.
+        # At a left cusp that happens when the lower branch points right (even
+        # potential); at a right cusp, when the lower branch points left (odd).
+        # Parity is constant along each strand, even across the one cusp of a
+        # component where the potential jumps by 2*rot.
         mu = self.strand_potentials
         comp_of, final_perm = self._comp_and_perm
-        totals = [0] * self.num_components
+        d_minus_u = [0] * self.num_components
         for j in range(self.num_cusps):
-            # Left cusp j: upper = 2j, lower = 2j+1.
-            up, lo = 2 * j, 2 * j + 1
-            totals[comp_of[up]] += mu[up] - mu[lo] - 1
-            # Right cusp j: upper = final_perm[2j], lower = final_perm[2j+1].
-            up, lo = final_perm[2 * j], final_perm[2 * j + 1]
-            totals[comp_of[up]] += mu[up] - mu[lo] - 1
-        rots = tuple(abs(t // 2) for t in totals)
+            lo = 2 * j + 1
+            d_minus_u[comp_of[lo]] += 1 if mu[lo] % 2 == 0 else -1
+            lo = final_perm[2 * j + 1]
+            d_minus_u[comp_of[lo]] += 1 if mu[lo] % 2 == 1 else -1
+        rots = tuple(t // 2 for t in d_minus_u)
         return rots[0] if self.num_components == 1 else rots
 
     def ruling_invariant(self, grading_mod: int = 0) -> Dict[int, int]:
