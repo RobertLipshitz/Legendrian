@@ -32,13 +32,14 @@ Quick start
 
 Atlas naming convention
 -----------------------
-    'K3_1'        unique Legendrian rep of knot 3_1 (Rolfsen table)
+    'K3_1'        unique Legendrian rep of knot 3_1, the left-handed trefoil
+                  (Rolfsen table)
     'K3_1.0'      same, with explicit 0-based index
-    'mK5_2'       unique rep of mirror of 5_2
+    'mK3_1'       unique rep of its mirror, the right-handed trefoil
     'mK5_2.0'     first of two reps of mirror of 5_2
-    'mK5_2.1'     second rep
+    'mK5_2.1'     second rep ('mK5_2' alone raises, since it is not unique)
     'K11n38'      knot 11n38 (Hoste-Thistlethwaite table)
-    Mirror prefix 'm', knot prefix 'K', link prefix 'L'.
+    Mirror prefix 'm', knot prefix 'K'.
     Legendrian index is 0-based; omit when unique.
 
 Input format
@@ -84,6 +85,22 @@ Atlas name — a string key into the built-in ATLAS dictionary.
 Dependencies:
     None for computation or export_svg (standard library only).  Leg.draw()
     needs matplotlib; `pip install "legendrian[draw]"` installs it.
+
+Contents of this file
+---------------------
+Sections are marked by lines "# Section N: ..." (search for them).
+    1  GroundRing, module settings (DEFAULT_*), AugSearchLimitError
+    2  Private algorithmic subroutines: linear algebra over Z/p and Z,
+       Smith normal form, noncommutative words and polynomials, the
+       handle cancellation behind DGA.simplify
+    3  Leg: input parsing (braid, tangle, grid, atlas name), tangle-to-plat
+       conversion, Maslov potentials, gradings, tb, rot, rulings, drawing
+    4  DGA: the differential, augmentation searches, linearized and
+       bilinearized homology (over Z/p and Z), homotopy, simplify
+    5  Augmentation
+    6  ATLAS
+    7  Constructions: Whitehead double, twisted 2-cable, 2-copies,
+       split augmentations
 
 License
 -------
@@ -2709,8 +2726,9 @@ class Leg:
         Write the front diagram as an SVG file; returns filename. Needs no
         third-party packages.
 
-        label_generators, method, color and compact are as for draw (method
-        'plat' or 'tangle'). scale is the size in pixels of one row of the
+        label_generators, method, color and compact are as for draw, except
+        that method must be 'plat' or 'tangle' (draw(method='grid') draws the
+        grid with matplotlib). scale is the size in pixels of one row of the
         diagram, margin the blank border in pixels.
 
         Each component is a single closed path of cubic Bezier curves and
@@ -2721,6 +2739,8 @@ class Leg:
         cusp to the next is a separate open path instead, which avoids the
         singular tangent at a cusp tip inside a curve.
         """
+        if method not in ('plat', 'tangle'):
+            raise ValueError(f"export_svg's method must be 'plat' or 'tangle', got {method!r}")
         plat = method == 'plat'
         paths, labels = Leg._front_paths(self._front_sequence(method), compact,
                                          plat, by_arc=color or split_at_cusps)
@@ -2738,7 +2758,8 @@ class Leg:
         svg_h = 2 * margin + (y_max - y_min) * scale
         palette = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
                    '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf']
-        title = f'braid={self.braid}' if plat else self.name
+        from xml.sax.saxutils import escape
+        title = escape(f'braid={self.braid}' if plat else self.name)
         lines = [
             f'<svg xmlns="http://www.w3.org/2000/svg"'
             f' width="{svg_w:.0f}" height="{svg_h:.0f}"'
@@ -4395,39 +4416,33 @@ class Augmentation:
         """Format self.lin_hom as a Poincaré polynomial string in t."""
         return _format_poincare(self.lin_hom)
 
-    def homology_basis(self, other: Optional['Augmentation'] = None):
+    def homology_basis(self, other: Optional['Augmentation'] = None
+                       ) -> Dict[int, List[List[Tuple[int, int]]]]:
         """
-        Basis for the (bilinearized, if other is given) linearized homology
-        of the ordered pair (self, other). other=None (default) is the
-        diagonal other=self, recovering the original single-augmentation
-        homology. Z/2 and prime Z/p; not Z[λ] or composite Z/n (homology
-        dimensions require a field).
+        Basis for the linearized homology of self, or, if other is given, for
+        the bilinearized homology of the ordered pair (self, other): the
+        homology of the complex whose dimensions DGA.lin_hom(self, other)
+        counts. Z/2 and prime Z/p; not Z[λ] or composite Z/n (homology
+        dimensions require a field). self and other must have the same
+        grading_mod, which sets the grading as for lin_hom. Not cached.
 
-        Not cached (recomputed on every call) -- matches DGA.bilin_hom's style.
-
-        Order-sensitive when other is given: this is ker(outgoing)/im(incoming)
-        of the bilinearized differential d_{self,other}, the same complex
-        DGA.bilin_hom(self, other) computes the dimensions of -- unlike those
-        dimensions (which satisfy Sabloff/BC duality against the swapped
-        pair), the basis itself has no swap symmetry.
-
-        Returns ``List[List[List[Tuple[int, int]]]]``:
-          - Outer list: one entry per grading space, ordered highest grade first
-            (same order as ``DGA._gens_spaces``).
-          - Middle list: basis vectors (cycle representatives) for the homology at that grade.
-          - Inner list: the basis vector as ``(generator, coefficient)`` pairs —
-            1-indexed generator numbers with their nonzero ``Z/p`` coefficient
-            (always ``1`` over Z/2). Zero-coefficient generators are omitted.
-
-        Example: ``[[[(4, 1)]], [[(1, 1), (3, 1)], [(2, 1)]]]`` means the
-        highest-grade homology is 1-dimensional spanned by ``a_4``, and the
-        next grade is 2-dimensional spanned by ``a_1 + a_3`` and ``a_2``. Over
-        Z/3 a vector like ``[(1, 2), (2, 1)]`` denotes ``2·a_1 + a_2``.
+        Returns ``{grade: [vector, ...]}`` with the same keys as the
+        corresponding lin_hom (grades, or residues mod grading_mod), each
+        list having lin_hom's dimension at that grade. A vector is a cycle
+        representative given as ``(generator, coefficient)`` pairs:
+        1-indexed generators with nonzero Z/p coefficients (always 1 over
+        Z/2). For example ``{1: [[(4, 1)]], 0: [[(1, 1), (3, 1)], [(2, 1)]]}``
+        means degree 1 is spanned by a_4, and degree 0 by a_1 + a_3 and a_2;
+        over Z/3, ``[(1, 2), (2, 1)]`` denotes 2·a_1 + a_2.
         """
         if other is None:
             other = self
         elif other.dga is not self.dga:
             raise ValueError('other must be an augmentation of the same DGA')
+        elif other.grading_mod != self.grading_mod:
+            raise ValueError(
+                f'self and other must have the same grading_mod '
+                f'(got {self.grading_mod} and {other.grading_mod})')
         ring = self.dga.ring
         if ring == GroundRing.ZLAMBDA:
             raise NotImplementedError('homology_basis not implemented over Z[λ]')
@@ -4436,45 +4451,30 @@ class Augmentation:
                 f'homology_basis requires a field coefficient ring; '
                 f'Z/{ring.modulus} is not a field (n must be prime).'
             )
-
-        gs = self.dga._gens_spaces
-        n_spaces = len(gs)
-        result = []
-
+        spaces, grade_key = self.dga._graded_spaces(self.grading_mod)
         p = ring.modulus
-        self_dict, other_dict = self.data, other.data
         zn_d = self.dga.differential
-        for k in range(1, n_spaces + 1):
-            space = gs[k - 1]
+        aug0, aug1 = self.data, other.data
+        result: Dict[int, List[List[Tuple[int, int]]]] = {}
+        for j, space in spaces.items():
             if not space:
-                result.append([])
                 continue
-            # Kernel of outgoing differential
-            if k == n_spaces or not gs[k]:
-                ker_basis = [[1 if i == j else 0 for j in range(len(space))]
-                             for i in range(len(space))]
+            n = len(space)
+            below = spaces.get(grade_key(j - 1), [])
+            above = spaces.get(grade_key(j + 1), [])
+            mat_out = _bilin_diff_mat_zp(space, below, zn_d, aug0, aug1, p) if below else []
+            if mat_out and mat_out[0]:
+                ker_basis = _null_space_zn(mat_out, p)
             else:
-                mat_k = _bilin_diff_mat_zp(space, gs[k], zn_d, self_dict, other_dict, p)
-                if mat_k and mat_k[0]:
-                    ker_basis = _null_space_zn(mat_k, p)
-                else:
-                    ker_basis = [[1 if i == j else 0 for j in range(len(space))]
-                                 for i in range(len(space))]
-            # Image of incoming differential (columns of mat_{k-1})
-            if k == 1 or not gs[k - 2]:
-                im_vecs = []
-            else:
-                mat_in = _bilin_diff_mat_zp(gs[k - 2], space, zn_d, self_dict, other_dict, p)
-                if mat_in and mat_in[0]:
-                    n_cols = len(mat_in[0])
-                    im_vecs = [[mat_in[r][c] for r in range(len(mat_in))]
-                               for c in range(n_cols)]
-                else:
-                    im_vecs = []
-            # Homology = ker / im
-            hom_vecs = _quotient_basis_zn(ker_basis, im_vecs, len(space), p)
-            cohom = [[(space[i], v) for i, v in enumerate(vec) if v] for vec in hom_vecs]
-            result.append([c for c in cohom if c])
+                ker_basis = [[1 if a == b else 0 for b in range(n)] for a in range(n)]
+            mat_in = _bilin_diff_mat_zp(above, space, zn_d, aug0, aug1, p) if above else []
+            im_vecs = ([[row[c] for row in mat_in] for c in range(len(mat_in[0]))]
+                       if mat_in and mat_in[0] else [])
+            hom_vecs = _quotient_basis_zn(ker_basis, im_vecs, n, p)
+            vecs = [[(space[i], v) for i, v in enumerate(vec) if v] for vec in hom_vecs]
+            vecs = [v for v in vecs if v]
+            if vecs:
+                result[j] = vecs
         return result
 
     def bilin_hom_z(self, other: Optional['Augmentation'] = None):
@@ -4504,11 +4504,12 @@ class Augmentation:
     def double_products(self, return_dual_basis: Literal[True]) -> Tuple[List[List[Union[List[int], str]]], List[List[int]], List[List[int]]]: ...
 
     def double_products(self, return_dual_basis: bool = False):
-        """Cup-product table on linearized cohomology (Z/2 only). See [CEKSW11].
+        """Cup-product table on linearized cohomology (Z/2, Z-graded augmentations
+        only). See [CEKSW11].
 
         Returns ``(table, co_basis)`` where ``co_basis`` is a flat list of homology basis
-        vectors (chain cycles as 1-indexed generator lists, highest grade first, matching
-        ``homology_basis``); the cohomology basis is the Kronecker dual of this one,
+        vectors (chain cycles as 1-indexed generator lists, from ``homology_basis``,
+        highest grade first); the cohomology basis is the Kronecker dual of this one,
         and ``table[j][k]`` is the product of the cohomology classes dual to ``co_basis[j]``
         and ``co_basis[k]``: either ``'.'`` (zero) or a list of 0-indexed positions into
         ``co_basis`` whose dual classes sum (over F_2) to the product.  Degree convention: |m₂(α,β)| = |α| + |β| + 1.
@@ -4524,15 +4525,22 @@ class Augmentation:
             raise NotImplementedError(
                 'double_products is only implemented over Z/2'
             )
+        if self.grading_mod != 0:
+            raise NotImplementedError(
+                'double_products is only implemented for Z-graded augmentations '
+                '(grading_mod=0)'
+            )
         double_diff = self.dga._twisted_diff_f2(self, 2)
         gs = self.dga._gens_spaces
         n_spaces = len(gs)
 
-        # co_basis: chain-cycle representatives (for decode and return value).
-        # homology_basis returns (gen, coeff) pairs; over Z/2 coeff is always 1,
-        # so we keep only the generator supports here.
-        hom_basis = [[[g for g, _ in vec] for vec in space]
-                     for space in self.homology_basis()]
+        # co_basis: chain-cycle representatives (for decode and return value),
+        # one list per entry of gs (highest grade first). homology_basis returns
+        # (gen, coeff) pairs; over Z/2 coeff is always 1, so keep the supports.
+        hb = self.homology_basis()
+        top = max(self.dga.gradings)
+        hom_basis = [[[g for g, _ in vec] for vec in hb.get(top - k, [])]
+                     for k in range(n_spaces)]
         co_basis = [gen for space in hom_basis for gen in space]
         co_basis_sets = [set(cb) for cb in co_basis]
 
@@ -5004,7 +5012,7 @@ def split_augmentation(
 
     if shifted not in K._two_copy_cache:
         K._two_copy_cache[shifted] = two_copy_shifted(K) if shifted else two_copy(K)
-    tc_dga = K._two_copy_cache[shifted].dga()
+    tc_dga = K._two_copy_cache[shifted].dga(GroundRing.Z2)
 
     split_gens = []
     for g in range(1, m + 1):

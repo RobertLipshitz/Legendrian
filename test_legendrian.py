@@ -546,71 +546,59 @@ class TestHomologyBasis:
     def test_homology_basis_lengths_match_lin_hom(self):
         """At each grade, basis length equals lin_hom dimension for all atlas knots through 9x."""
         for dga, augm in self._z2_augmentations_through_9():
-            max_g = max(dga.leg.grading)
-            lh = augm.lin_hom
-            for k, space_basis in enumerate(augm.homology_basis()):
-                grade = max_g - k
-                expected = lh.get(grade, 0)
-                assert len(space_basis) == expected, (
-                    f"grade {grade}: homology_basis has {len(space_basis)} vectors, "
-                    f"lin_hom says {expected}"
-                )
+            hb = augm.homology_basis()
+            assert {g: len(v) for g, v in hb.items()} == augm.lin_hom
 
     def test_homology_basis_vectors_are_cycles(self):
         """Every basis vector returned by homology_basis is in ker(linearized differential)."""
         for dga, augm in self._z2_augmentations_through_9():
-            gs = dga._gens_spaces
-            for k, space_basis in enumerate(augm.homology_basis()):
-                space = gs[k]
-                # No outgoing differential from the last grading space
-                if k + 1 >= len(gs) or not gs[k + 1]:
-                    continue
-                mat = _bilin_diff_mat_zp(space, gs[k + 1], dga.differential,
-                                         augm.data, augm.data, 2)
-                if not mat or not mat[0]:
-                    continue
-                for vec in space_basis:
-                    cf = dict(vec)  # (gen, coeff) pairs -> coeff lookup
-                    coords = [cf.get(g, 0) for g in space]
-                    image = [
-                        sum(mat[r][c] * coords[c] for c in range(len(space))) % 2
-                        for r in range(len(mat))
-                    ]
-                    assert all(v == 0 for v in image), (
-                        f"basis vector {vec} at grade-space {k} is not a cycle"
-                    )
+            _assert_basis_cycles(dga, augm, augm, 2)
 
     def test_homology_basis_independent_of_image(self):
         """Basis vectors together with im(incoming diff) are linearly independent.
         Equivalently: no basis vector (or their sum) is a boundary."""
         for dga, augm in self._z2_augmentations_through_9():
-            gs = dga._gens_spaces
-            for k, space_basis in enumerate(augm.homology_basis()):
-                if not space_basis:
-                    continue
-                space = gs[k]
-                # Columns of incoming diff = image vectors in this space
-                if k == 0 or not gs[k - 1]:
-                    im_rows = []
-                else:
-                    mat_in = _bilin_diff_mat_zp(gs[k - 1], space, dga.differential,
-                                                augm.data, augm.data, 2)
-                    if mat_in and mat_in[0]:
-                        n_cols = len(mat_in[0])
-                        im_rows = [[mat_in[r][c] for r in range(len(mat_in))]
-                                   for c in range(n_cols)]
-                    else:
-                        im_rows = []
-                # Homology basis vectors as coordinate rows
-                cohom_rows = [
-                    [dict(vec).get(g, 0) for g in space]
-                    for vec in space_basis
-                ]
-                rank_im = _rank_zn(im_rows, 2)
-                rank_combined = _rank_zn(im_rows + cohom_rows, 2)
-                assert rank_combined == rank_im + len(cohom_rows), (
-                    f"grade-space {k}: homology_basis vectors not independent of image"
-                )
+            spaces, key = dga._graded_spaces(augm.grading_mod)
+            for j, basis in augm.homology_basis().items():
+                space, above = spaces[j], spaces.get(key(j + 1), [])
+                mat_in = (_bilin_diff_mat_zp(above, space, dga.differential,
+                                             augm.data, augm.data, 2) if above else [])
+                im_rows = ([[row[c] for row in mat_in] for c in range(len(mat_in[0]))]
+                           if mat_in and mat_in[0] else [])
+                rows = [[dict(vec).get(g, 0) for g in space] for vec in basis]
+                assert _rank_zn(im_rows + rows, 2) == _rank_zn(im_rows, 2) + len(rows), (
+                    f"grade {j}: homology_basis vectors not independent of image")
+
+    def test_homology_basis_respects_grading_mod(self):
+        """Non-Z-graded augmentations: the basis is graded mod grading_mod and
+        matches lin_hom (K6_2.0 at grading_mod=1 used to return 7 vectors for
+        a 3-dimensional homology)."""
+        dga = Leg('K6_2.0').dga()
+        for gm in (1, 2):
+            for augm in dga.augmentations(grading_mod=gm):
+                hb = augm.homology_basis()
+                assert {g: len(v) for g, v in hb.items()} == augm.lin_hom
+                _assert_basis_cycles(dga, augm, augm, 2)
+
+    def test_double_products_requires_z_grading(self):
+        augm = Leg('K6_2.0').dga().augmentations(grading_mod=1)[0]
+        with pytest.raises(NotImplementedError, match='Z-graded'):
+            augm.double_products()
+
+
+def _assert_basis_cycles(dga, e0, e1, p):
+    """Every vector of e0.homology_basis(e1) is a cycle of d_{e0,e1}."""
+    spaces, key = dga._graded_spaces(e0.grading_mod)
+    for j, basis in e0.homology_basis(e1).items():
+        space, below = spaces[j], spaces.get(key(j - 1), [])
+        if not below:
+            continue
+        mat = _bilin_diff_mat_zp(space, below, dga.differential, e0.data, e1.data, p)
+        for vec in basis:
+            cf = dict(vec)
+            coords = [cf.get(g, 0) for g in space]
+            image = [sum(row[c] * coords[c] for c in range(len(space))) % p for row in mat]
+            assert not any(image), f"basis vector {vec} at grade {j} is not a cycle"
 
 
 # ---------------------------------------------------------------------------
@@ -626,43 +614,25 @@ class TestBilinHomologyBasis:
         for ring in ('Z3', 'Z5'):
             for braid in (TREFOIL, FIG_EIGHT, M52_A):
                 dga = Leg(braid).dga(ring)
-                max_g = max(dga.gradings)
                 for augm in dga.augmentations():
-                    lh = augm.lin_hom
-                    for k, space_basis in enumerate(augm.homology_basis()):
-                        grade = max_g - k
-                        assert len(space_basis) == lh.get(grade, 0), (
-                            f"{braid}/{ring} grade {grade}: homology_basis has "
-                            f"{len(space_basis)} vectors, lin_hom says {lh.get(grade, 0)}"
-                        )
+                    hb = augm.homology_basis()
+                    assert {g: len(v) for g, v in hb.items()} == augm.lin_hom, (braid, ring)
 
     def test_bilin_lengths_match_lin_hom_z2(self):
         for braid in (TREFOIL, FIG_EIGHT):
             dga = Leg(braid).dga('Z2')
-            max_g = max(dga.gradings)
             augs = dga.augmentations()
             for e0, e1 in product(augs, augs):
-                bh = dga.lin_hom(e0, e1)
-                for k, space_basis in enumerate(e0.homology_basis(e1)):
-                    grade = max_g - k
-                    assert len(space_basis) == bh.get(grade, 0), (
-                        f"{braid}/Z2 grade {grade}: homology_basis(other) has "
-                        f"{len(space_basis)} vectors, lin_hom says {bh.get(grade, 0)}"
-                    )
+                hb = e0.homology_basis(e1)
+                assert {g: len(v) for g, v in hb.items()} == dga.lin_hom(e0, e1), braid
 
     def test_bilin_lengths_match_lin_hom_zp(self):
         for ring in ('Z3', 'Z5'):
             dga = Leg(M52_A).dga(ring)
-            max_g = max(dga.gradings)
             augs = dga.augmentations()
             for e0, e1 in product(augs, augs):
-                bh = dga.lin_hom(e0, e1)
-                for k, space_basis in enumerate(e0.homology_basis(e1)):
-                    grade = max_g - k
-                    assert len(space_basis) == bh.get(grade, 0), (
-                        f"M52_A/{ring} grade {grade}: homology_basis(other) has "
-                        f"{len(space_basis)} vectors, lin_hom says {bh.get(grade, 0)}"
-                    )
+                hb = e0.homology_basis(e1)
+                assert {g: len(v) for g, v in hb.items()} == dga.lin_hom(e0, e1), ring
 
     def test_other_must_be_same_dga(self):
         dga1 = Leg(TREFOIL).dga('Z3')
@@ -678,24 +648,9 @@ class TestBilinHomologyBasis:
         just the per-grade counts (which the length tests already cover)."""
         for ring, p in (('Z3', 3), ('Z5', 5)):
             dga = Leg(M52_A).dga(ring)
-            gs = dga._gens_spaces
             augs = dga.augmentations()
             for e0, e1 in product(augs, augs):
-                for idx, space_basis in enumerate(e0.homology_basis(e1)):
-                    space = gs[idx]
-                    if idx + 1 >= len(gs) or not gs[idx + 1]:
-                        continue  # no outgoing differential from the last space
-                    mat = _bilin_diff_mat_zp(space, gs[idx + 1], dga.differential,
-                                             e0.data, e1.data, p)
-                    if not mat or not mat[0]:
-                        continue
-                    for vec in space_basis:
-                        cf = dict(vec)
-                        coords = [cf.get(g, 0) for g in space]
-                        image = [sum(mat[r][c] * coords[c] for c in range(len(space))) % p
-                                 for r in range(len(mat))]
-                        assert all(v == 0 for v in image), \
-                            f"{ring}: basis vector {vec} (grade-space {idx}) is not a cycle"
+                _assert_basis_cycles(dga, e0, e1, p)
 
 
 # ---------------------------------------------------------------------------
@@ -2686,6 +2641,15 @@ class TestVisualization:
     def test_bad_method_raises(self):
         with pytest.raises(ValueError):
             Leg([2, 2, 2]).export_svg('unused.svg', method='spline')
+        with pytest.raises(ValueError, match="'plat' or 'tangle'"):
+            Leg(([1, 0], [0, 1])).export_svg('unused.svg', method='grid')
+
+    def test_export_svg_tangle_name_is_escaped(self, tmp_path):
+        """A tangle-built Leg's default name contains '<'; the SVG must still parse."""
+        import xml.etree.ElementTree as ET
+        f = str(tmp_path / 't.svg')
+        Leg([('<', 0), ('X', 0), ('>', 0)]).export_svg(f, method='tangle')
+        ET.parse(f)
 
 
 # ---------------------------------------------------------------------------
@@ -5189,10 +5153,25 @@ class TestPackage:
         """Setting a DEFAULT_* on the package changes what core reads."""
         import legendrian
         import legendrian.core as core
-        saved = core.DEFAULT_GROUND_RING
+        new = {'DEFAULT_GROUND_RING': GroundRing.Zn(3),
+               'DEFAULT_AUG_SEARCH_LIMIT': 7, 'DEFAULT_ONE_AUG_NODE_LIMIT': 11}
+        saved = {name: getattr(core, name) for name in new}
         try:
-            legendrian.DEFAULT_GROUND_RING = GroundRing.Zn(3)
-            assert core.DEFAULT_GROUND_RING == GroundRing.Zn(3)
+            for name, value in new.items():
+                setattr(legendrian, name, value)
+                assert getattr(core, name) == value == getattr(legendrian, name)
             assert Leg('mK3_1').dga().ring == GroundRing.Zn(3)
+        finally:
+            for name, value in saved.items():
+                setattr(legendrian, name, value)
+
+    def test_split_augmentation_ignores_default_ring(self):
+        """split_augmentation builds a Z/2 augmentation whatever DEFAULT_GROUND_RING is."""
+        import legendrian
+        a1, a2 = Leg('K4_1').dga(GroundRing.Z2).augmentations()
+        saved = legendrian.DEFAULT_GROUND_RING
+        try:
+            legendrian.DEFAULT_GROUND_RING = GroundRing.Zn(5)
+            assert split_augmentation(a1, a2).dga.ring == GroundRing.Z2
         finally:
             legendrian.DEFAULT_GROUND_RING = saved

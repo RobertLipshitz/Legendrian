@@ -20,8 +20,8 @@ decremented by 1 to match the convention expected by Leg((X_perm, O_perm)).
 
 Naming
 ------
-K3_1   = 3_1  (right-handed trefoil, Rolfsen table)
-mK3_1  = mirror of 3_1
+K3_1   = 3_1  (left-handed trefoil, Rolfsen table)
+mK3_1  = mirror of 3_1 (right-handed trefoil)
 K4_1   = 4_1 = m(4_1)  (self-mirror; stored once under K4_1)
 K6_3   = 6_3 = m(6_3)  (self-mirror; stored once under K6_3)
 K8_19  = 8_19 (subscript becomes underscore), etc.
