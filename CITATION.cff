@@ -9,9 +9,9 @@ authors:
   orcid: "https://orcid.org/0000-0002-2443-5696"
 title: "legendrian: Legendrian link invariants in Python"
 abstract: "A conversion and extension, by Anthropic's Claude with assistance from Robert Lipshitz, of a Mathematica notebook by Paul Melvin, Kirk Mangels, Alden Walker, Lenhard Ng, Joshua Sabloff, and Sumana Shrestha, for computing Legendrian knot/link invariants."
-version: 0.5.0
-date-released: 2026-09-02
-doi: 10.5281/zenodo.22262455
+version: 1.0.0
+date-released: 2026-12-07
+doi: 10.5281/zenodo.22262454
 url: "https://github.com/RobertLipshitz/Legendrian/"
 license: GPL-3.0
 preferred-citation:
@@ -24,9 +24,9 @@ preferred-citation:
     - family-names: "Ng"
       given-names: "Lenhard"
       orcid: "https://orcid.org/0000-0002-2443-5696"
-    version: 0.5.0
-    date-released: 2026-09-02
-    doi: 10.5281/zenodo.22262455
+    version: 1.0.0
+    date-released: 2026-12-07
+    doi: 10.5281/zenodo.22262454
     url: "https://github.com/RobertLipshitz/Legendrian/"
     notes: "Based on the Legendrian Knots.nb Mathematica notebook by Paul Melvin, Kirk Mangels, Alden Walker, Lenhard Ng, Joshua Sabloff, and Sumana Shrestha. Conversion and new code by Anthropic's Claude."
 references:

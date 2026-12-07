@@ -5180,6 +5180,35 @@ class TestPackage:
         finally:
             legendrian.DEFAULT_GROUND_RING = saved
 
+    def test_settings_listed_and_not_deletable(self):
+        import legendrian
+        assert {'DEFAULT_GROUND_RING', 'DEFAULT_AUG_SEARCH_LIMIT',
+                'DEFAULT_ONE_AUG_NODE_LIMIT'} <= set(dir(legendrian))
+        saved = legendrian.DEFAULT_GROUND_RING
+        with pytest.raises(AttributeError, match='cannot delete'):
+            del legendrian.DEFAULT_GROUND_RING
+        assert legendrian.DEFAULT_GROUND_RING is saved
+
+    def test_readme_examples_run(self, tmp_path, monkeypatch):
+        """Every python block in README.md runs, in order, in one namespace, as
+        a reader working through it would run them."""
+        matplotlib = pytest.importorskip('matplotlib')
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, 'README.md'), encoding='utf-8') as f:
+            readme = f.read()
+        blocks = [(readme[:m.start()].count('\n') + 2, m.group(1))
+                  for m in re.finditer(r'```python\n(.*?)```', readme, re.S)]
+        assert len(blocks) > 10
+        monkeypatch.chdir(tmp_path)      # export_svg writes files
+        ns = {}
+        try:
+            for line, code in blocks:
+                exec(compile(code, f'README.md:{line}', 'exec'), ns)
+        finally:
+            plt.close('all')
+
 
 def _grid_rot(xp, op):
     """Rotation number of a grid's Legendrian, counted directly on the grid
@@ -5249,6 +5278,20 @@ class TestGridOrientation:
         assert Leg((xp, op), maslov=[seed]).rot == L.rot
         assert Leg((xp, op), maslov=[1 - seed]).rot == -L.rot
         assert Leg((xp, op), maslov=[seed + 2]).rot == L.rot
+
+    def test_atlas_orientation(self):
+        """Grids and atlas names are oriented as in the atlas, which lists
+        every representative with r >= 0; a raw braid word gets seed 0, and an
+        explicit maslov wins."""
+        for name, braids in ATLAS.items():
+            for i in range(len(braids)):
+                r = Leg(f'{name}.{i}').rot
+                assert r >= 0, (name, i)
+                if name in GRID_ATLAS:
+                    assert Leg(GRID_ATLAS[name][i]).rot == r, (name, i)
+        assert Leg('K7_1.0').rot == 1
+        assert Leg(ATLAS['K7_1'][0]).rot == -1
+        assert Leg('K7_1.0', maslov=[0]).rot == -1
 
     def test_braid_and_tangle_default_seed_is_zero(self):
         for k in (Leg('K3_1'), Leg([('<', 0), ('<', 0), ('X', 1), ('>', 0), ('>', 0)])):

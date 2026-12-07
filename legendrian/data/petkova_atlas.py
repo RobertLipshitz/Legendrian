@@ -181,7 +181,7 @@ def to_leg_grid(entry: Layer1Entry) -> Tuple[Tuple[int, ...], Tuple[int, ...]]:
             x, o = to_leg_grid(e)
             leg = Leg((list(x), list(o)))
             assert leg.tb == e.tb
-            assert abs(leg.rot) == abs(e.r)
+            assert leg.rot == -e.r      # the CSV uses the opposite sign
     """
     n = len(entry.x_perm)
     x = tuple(n - 1 - v for v in entry.x_perm)

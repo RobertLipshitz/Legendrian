@@ -1449,6 +1449,10 @@ class Leg:
                 )
             self.braid = list(entries[idx])
             self.name = name if name is not None else input
+            if maslov is None and Leg(self.braid).rot < 0:
+                # Orient as in the atlas, which lists r >= 0 (a braid word
+                # alone carries no orientation; seed 1 reverses the knot).
+                maslov = [1]
         else:
             raise TypeError(
                 f'Expected a braid word (list of int), tangle sequence (list of tuples), '
@@ -1850,9 +1854,10 @@ class Leg:
 
         The potential also orients the link: a strand with even potential
         points right, one with odd potential left. When maslov is omitted, each
-        seed is 0, except for grid input, where it is 0 or 1 so that this
-        orientation is the grid's (vertical segments from X to O). An explicit
-        maslov always wins over the grid's orientation.
+        seed is 0 or 1: 0 for braid and tangle input; for grid input, chosen
+        so that this orientation is the grid's (vertical segments from X to O);
+        for an atlas name, chosen so that r >= 0, as the atlas lists it. An
+        explicit maslov always wins.
         """
         p = self.num_cusps
         n = 2 * p

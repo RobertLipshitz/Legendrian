@@ -29,7 +29,7 @@ if TYPE_CHECKING:  # at runtime these are forwarded to core; see below
     from .core import (DEFAULT_AUG_SEARCH_LIMIT, DEFAULT_GROUND_RING,
                        DEFAULT_ONE_AUG_NODE_LIMIT)
 
-__version__ = "0.5.0"
+__version__ = "1.0.0"
 
 __all__ = [
     'ATLAS', 'AugSearchLimitError', 'Augmentation', 'DGA', 'GroundRing', 'Leg',
@@ -57,6 +57,15 @@ class _Package(types.ModuleType):
             setattr(core, name, value)
         else:
             super().__setattr__(name, value)
+
+    def __delattr__(self, name):
+        if name in _SETTINGS:
+            raise AttributeError(f"cannot delete the setting {name!r}; assign "
+                                 f"to it instead")
+        super().__delattr__(name)
+
+    def __dir__(self):
+        return sorted(set(super().__dir__()) | _SETTINGS)
 
 
 sys.modules[__name__].__class__ = _Package

@@ -20,6 +20,8 @@ python3 -m pip install "legendrian[draw] @ git+https://github.com/RobertLipshitz
 
 Alternatively, clone the repository and work from its root directory. Python 3.10+ is required. Everything except `draw` uses only the standard library.
 
+Releases are tagged `vX.Y.Z`; to pin one, append `@v1.0.0` (say) to the URL. From 1.0 on, the version follows semantic versioning: the public API, meaning the names in `legendrian.__all__` and the behavior this README documents, changes incompatibly only in a new major version.
+
 ## Package layout
 
 | File | Contents |
@@ -119,7 +121,7 @@ Leg(([0, 1, 2], [1, 2, 0]))     # 3×3 grid: once-stabilized unknot, tb = -2
 - **Maslov potential and grading.**
   - At every cusp the upper strand's potential is one more than the lower strand's.
   - `maslov` gives one integer per component, with components ordered by first appearance from the top. Each sets the potential of the lower strand at that component's topmost left cusp.
-  - If `maslov` is omitted, each entry is 0, except for grid input: there each entry is 0 or 1, chosen so that the orientation below is the grid's.
+  - If `maslov` is omitted, each entry is 0 or 1. It is 0 for braid and tangle input. For grid input, it is chosen so that the orientation below is the grid's. For an atlas name, it is chosen so that the knot is oriented as in the atlas, which lists every representative with r ≥ 0.
   - A crossing's degree is the potential of the strand entering it from the upper left minus that of the strand entering from the lower left. Right cusps have degree 1.
   - The differential has degree −1, and all homology is homological: `{1: 1, 0: 2}` means degree 1 has dimension 1 and degree 0 has dimension 2.
 - **Orientation, tb and rot.**
@@ -177,6 +179,7 @@ Leg([1, 3], maslov=[0, 0])            # 2-component link with explicit Maslov po
 **Drawing:**
 
 ```python
+k = Leg(([1, 2, 3, 4, 0], [4, 0, 1, 2, 3]))   # a grid input, so every option below applies
 k.draw()                            # front of the plat form
 k.draw(label_generators=True)       # with generator numbers
 k.draw(compact=False)               # one event per column, strands at their braid positions
@@ -192,6 +195,7 @@ k.export_svg('knot.svg', split_at_cusps=True)  # one open path per arc instead o
 The Chekanov–Eliashberg DGA of a `Leg` over a `GroundRing`, obtained from `Leg.dga(ring)`, or built directly with `DGA.abstract`.
 
 ```python
+from legendrian import GroundRing
 d = k.dga()                    # Z/2
 d = k.dga('Zlambda')           # Z[λ]
 d = k.dga(GroundRing.Zn(3))    # Z/3
@@ -288,7 +292,7 @@ xp, op = GRID_ATLAS['mK5_2'][0]    # (X_perm, O_perm)
 leg = Leg((xp, op))
 ```
 
-`GRID_ATLAS[name][i]` and `ATLAS[name][i]` are the same Legendrian, but generally different front diagrams, so the number and numbering of the generators usually differ.
+`GRID_ATLAS[name][i]` and `ATLAS[name][i]` are the same Legendrian, but generally different front diagrams, so the number and numbering of the generators usually differ. Each grid is oriented as in the atlas (r ≥ 0), as is `Leg('name.i')`. A braid word from `ATLAS` passed directly to `Leg` carries no orientation and gets the default seed 0 instead.
 
 The generator count from a grid depends on how it is cyclically permuted. `minimize_generators(xp, op)` tries all n² cyclic permutations (column rotations × row shifts) and returns `(best_xp, best_op, num_generators)`, minimizing `len(braid) + num_cusps`:
 
@@ -325,12 +329,12 @@ for entry in layer1():                 # all maximal-tb representatives
     x, o = to_leg_grid(entry)          # converts the row-indexing convention
     leg = Leg((list(x), list(o)))
     assert leg.tb == entry.tb
-    assert abs(leg.rot) == abs(entry.r)
+    assert leg.rot == -entry.r          # the CSV uses the opposite sign
 
 reps = layer1_by_knot()['8a1']         # by Hoste–Thistlethwaite name
 ```
 
-The CSV files index grid rows from the top; `to_leg_grid` converts to the bottom-indexed convention of `Leg`. Layer 1 has the grids; layers 2 and 3 list once- and twice-stabilized representatives (tb, r and parent IDs only).
+The CSV files index grid rows from the top; `to_leg_grid` converts to the bottom-indexed convention of `Leg`. The CSV's rotation numbers have the opposite sign to ours (`leg.rot == -entry.r`) throughout. Layer 1 has the grids; layers 2 and 3 list once- and twice-stabilized representatives (tb, r and parent IDs only).
 
 ## Constructions
 

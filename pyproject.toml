@@ -5,9 +5,25 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "legendrian"
 dynamic = ["version"]
-description = "Legendrian knot and link invariants with an OO interface"
+description = "Legendrian link invariants in Python"
+readme = "README.md"
+license = {file = "LICENSE"}
+authors = [
+    {name = "Robert Lipshitz"},
+    {name = "Lenhard Ng"},
+]
 requires-python = ">=3.10"
 dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.urls]
+Homepage = "https://github.com/RobertLipshitz/Legendrian"
+Citation = "https://doi.org/10.5281/zenodo.22262454"
 
 [project.optional-dependencies]
 draw = [
